@@ -25,12 +25,20 @@ export function serviceClient(): SupabaseClient | null {
   return createClient(url, key);
 }
 
-// The current calendar year if it has a price list, otherwise the latest one.
-export async function pickYear(db: SupabaseClient): Promise<number | null> {
-  const { data, error } = await db.from('membership_years').select('year').order('year', { ascending: false });
-  if (error || !data?.length) return null;
-  const thisYear = new Date().getFullYear();
-  return data.some((y) => y.year === thisYear) ? thisYear : data[0].year;
+// The membership period the admin has opened for applications, or null when none is open.
+// The price list used by the form is always this year's.
+export async function getOpenYear(db: SupabaseClient): Promise<number | null> {
+  const { data, error } = await db.from('membership_years').select('year').eq('is_open', true).maybeSingle();
+  if (error || !data) return null;
+  return data.year as number;
+}
+
+export const CLOSED_MESSAGE = 'Membership applications are closed at the moment. Please check back soon.';
+
+export function closedPeriodMessage(draftYear: number, openYear: number | null): string {
+  return openYear
+    ? `This saved application was for the ${draftYear} membership period, which is now closed. Please start a new application for ${openYear}.`
+    : CLOSED_MESSAGE;
 }
 
 export function popProblem(file: File): string | null {

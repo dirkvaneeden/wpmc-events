@@ -80,6 +80,7 @@ export default function MembershipApplyPage() {
   const [prices, setPrices] = useState<MembershipPrice[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [closed, setClosed] = useState(false);
 
   const [f, setF] = useState<FormState>(emptyForm);
   const [pop, setPop] = useState<File | null>(null);
@@ -99,16 +100,22 @@ export default function MembershipApplyPage() {
   // ----- Load prices, then restore a saved draft if the link has one -----
   useEffect(() => {
     (async () => {
-      const { data: yearRows, error: yErr } = await supabase
+      // Only the period the admin has opened accepts applications
+      const { data: openRow, error: yErr } = await supabase
         .from('membership_years')
         .select('year')
-        .order('year', { ascending: false });
-      if (yErr || !yearRows?.length) {
+        .eq('is_open', true)
+        .maybeSingle();
+      if (yErr) {
         setLoadError('Membership prices are not available right now. Please try again later.');
         setLoading(false);
         return;
       }
-      const thisYear = new Date().getFullYear();
+      if (!openRow) {
+        setClosed(true);
+        setLoading(false);
+        return;
+      }
 
       const token = new URLSearchParams(window.location.search).get('draft');
       let draftYear: number | null = null;
@@ -131,7 +138,7 @@ export default function MembershipApplyPage() {
         }
       }
 
-      const y = yearRows.some((r) => r.year === thisYear) ? thisYear : yearRows[0].year;
+      const y = openRow.year as number;
       // A saved draft keeps the year it was started in, so its prices match what the server charges
       const useYear = draftYear ?? y;
 
@@ -361,6 +368,25 @@ export default function MembershipApplyPage() {
       <div className="min-h-screen flex flex-col">
         {shell}
         <div className="p-8 text-[var(--fiori-text-subtle)]">Loading…</div>
+      </div>
+    );
+  }
+
+  if (closed) {
+    return (
+      <div className="min-h-screen flex flex-col">
+        {shell}
+        <div className="flex-1 flex items-center justify-center px-6 py-10">
+          <div className="fiori-panel w-full max-w-lg rounded-sm p-8">
+            <h1 className="text-xl font-semibold mb-2">Membership applications are closed</h1>
+            <p className="text-sm text-[var(--fiori-text-subtle)] mb-6">
+              We are not accepting membership applications at the moment. Please check back soon, or contact the club.
+            </p>
+            <Link href="/" className="fiori-btn fiori-btn-emphasized inline-flex items-center">
+              Back to home
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }

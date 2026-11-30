@@ -143,6 +143,7 @@ export interface EntryType {
 export type MembershipYear = {
   year: number;
   last_member_no: number;
+  is_open: boolean;
   reduction_pct: number;
   rounding_mode: 'up' | 'down' | 'decimals';
   created_at: string;

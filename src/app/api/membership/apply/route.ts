@@ -14,7 +14,9 @@ import {
   emailRe,
   esc,
   escapeLike,
-  pickYear,
+  CLOSED_MESSAGE,
+  closedPeriodMessage,
+  getOpenYear,
   popProblem,
   removePop,
   serviceClient,
@@ -103,8 +105,10 @@ export async function POST(req: NextRequest) {
     }
 
     // ----- Year and prices (always from the database, never from the browser) -----
-    const year = draft ? draft.year : await pickYear(db);
-    if (!year) return fail('Membership prices are not available right now.', 500);
+    // Only the period the admin has opened accepts applications
+    const year = await getOpenYear(db);
+    if (!year) return fail(CLOSED_MESSAGE, 403);
+    if (draft && draft.year !== year) return fail(closedPeriodMessage(draft.year, year), 410);
 
     const { data: priceRows, error: priceErr } = await db
       .from('membership_prices')

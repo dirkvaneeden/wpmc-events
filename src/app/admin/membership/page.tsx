@@ -446,6 +446,31 @@ export default function AdminMembershipPricesPage() {
     );
   }
 
+  const openYear = years.find((y) => y.is_open)?.year ?? null;
+
+  async function setOpenYear(target: number | null) {
+    const text =
+      target === null
+        ? `Close applications? Nobody will be able to apply or submit a saved application until you open a period again.`
+        : openYear && openYear !== target
+          ? `Open ${target} for applications? This closes ${openYear}: no new ${openYear} applications can be submitted, including saved drafts. Applications already received are not affected.`
+          : `Open ${target} for applications (January to December ${target})?`;
+    if (!window.confirm(text)) return;
+    setBusy(true);
+    setMessage(null);
+    const { error } = await supabase.rpc('set_open_membership_year', { p_year: target });
+    setBusy(false);
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't change the open period: ${error.message}` });
+      return;
+    }
+    setMessage({
+      type: 'positive',
+      text: target === null ? 'Applications are now closed.' : `Applications are now open for ${target}.`,
+    });
+    loadYears(year ?? undefined);
+  }
+
   const nextNo = yearRow ? formatMemberNo(year, yearRow.last_member_no + 1) : '';
 
   return (
@@ -459,6 +484,34 @@ export default function AdminMembershipPricesPage() {
 
       {messageBox}
 
+      <div className="fiori-panel rounded-sm p-4 mb-6 flex flex-wrap items-center gap-4">
+        <div className="flex-1" style={{ minWidth: 260 }}>
+          <div className="text-xs text-[var(--fiori-text-subtle)]">Membership period open for applications</div>
+          {openYear ? (
+            <div className="text-lg font-semibold">
+              {openYear}{' '}
+              <span className="text-sm font-normal text-[var(--fiori-text-subtle)]">
+                (January to December {openYear}). The online form uses the {openYear} price list.
+              </span>
+            </div>
+          ) : (
+            <div className="text-lg font-semibold" style={{ color: 'var(--fiori-negative)' }}>
+              None. Applications are closed.
+            </div>
+          )}
+        </div>
+        {year !== null && year !== openYear && (
+          <button className="fiori-btn fiori-btn-emphasized" onClick={() => setOpenYear(year)} disabled={busy}>
+            Open {year} for applications
+          </button>
+        )}
+        {openYear && (
+          <button className="fiori-btn fiori-btn-ghost" onClick={() => setOpenYear(null)} disabled={busy}>
+            Close applications
+          </button>
+        )}
+      </div>
+
       <div className="flex flex-wrap items-end gap-3 mb-4">
         <div>
           <label className="fiori-label">Price list year</label>
@@ -466,6 +519,7 @@ export default function AdminMembershipPricesPage() {
             {years.map((y) => (
               <option key={y.year} value={y.year}>
                 {y.year}
+                {y.is_open ? ' (open)' : ''}
               </option>
             ))}
           </select>

@@ -4,7 +4,9 @@ import { ApplicationPayload, DRAFT_DAYS } from '@/lib/membershipForm';
 import {
   emailRe,
   esc,
-  pickYear,
+  CLOSED_MESSAGE,
+  closedPeriodMessage,
+  getOpenYear,
   popProblem,
   removePop,
   serviceClient,
@@ -75,7 +77,7 @@ export async function POST(req: NextRequest) {
     if (token) {
       const { data: draft } = await db
         .from('membership_applications')
-        .select('id, status, pop_url, draft_saved_at, draft_expires_at')
+        .select('id, status, year, pop_url, draft_saved_at, draft_expires_at')
         .eq('resume_token', token)
         .maybeSingle();
       if (!draft || draft.status !== 'draft') {
@@ -85,6 +87,11 @@ export async function POST(req: NextRequest) {
       if (draft.draft_expires_at && new Date(draft.draft_expires_at) < now) {
         if (newPath) await removePop(db, newPath);
         return fail('This saved application has expired. Please start a new application.', 410);
+      }
+      const openNow = await getOpenYear(db);
+      if (draft.year !== openNow) {
+        if (newPath) await removePop(db, newPath);
+        return fail(closedPeriodMessage(draft.year, openNow), 410);
       }
       const update: Record<string, unknown> = { ...base };
       if (newPath) update.pop_url = newPath;
@@ -112,10 +119,10 @@ export async function POST(req: NextRequest) {
         return fail('Too many saved applications for this email address. Please try again later.', 429);
       }
 
-      const year = await pickYear(db);
+      const year = await getOpenYear(db);
       if (!year) {
         if (newPath) await removePop(db, newPath);
-        return fail('Membership is not available right now.', 500);
+        return fail(CLOSED_MESSAGE, 403);
       }
       resumeToken = crypto.randomUUID();
       const { error } = await db.from('membership_applications').insert({
@@ -185,6 +192,9 @@ export async function GET(req: NextRequest) {
   if (draft.draft_expires_at && new Date(draft.draft_expires_at) < new Date()) {
     return fail('This saved application has expired. Please start a new application.', 410);
   }
+
+  const openNow = await getOpenYear(db);
+  if (draft.year !== openNow) return fail(closedPeriodMessage(draft.year, openNow), 410);
 
   return NextResponse.json({ payload: draft.draft_payload, hasPop: !!draft.pop_url, year: draft.year });
 }
