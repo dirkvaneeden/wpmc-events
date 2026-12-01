@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { MembershipPrice, MembershipPriceHistory, MembershipYear } from '@/lib/types';
+import { MembershipEarlyBird, MembershipPrice, MembershipPriceHistory, MembershipYear } from '@/lib/types';
 import {
   RoundingMode,
   REVIEW_MONTHS,
@@ -11,6 +11,11 @@ import {
   reviewDueDate,
   isReviewDue,
   formatRand,
+  formatDay,
+  discountedPrice,
+  formatPct,
+  earlyBirdStatus,
+  nextEarlyBird,
   formatDate,
   formatDateTime,
   formatMemberNo,
@@ -18,6 +23,54 @@ import {
 } from '@/lib/membershipPricing';
 
 type Msg = { type: 'positive' | 'negative'; text: string } | null;
+
+type Kind = MembershipPrice['kind'];
+
+const KIND_GROUPS: { kind: Kind; title: string; hint: string }[] = [
+  { kind: 'main', title: 'Membership categories', hint: 'What the main member chooses.' },
+  {
+    kind: 'household',
+    title: 'Partner and junior members',
+    hint: 'Options in the partner and junior members table. Cost is per person. A partner is built in and included with any category marked as including a partner.',
+  },
+  { kind: 'add_on', title: 'Optional extras', hint: 'Tickbox extras, such as the replacement book.' },
+  { kind: 'lounge', title: 'Additional: Pheiffer Lounge', hint: 'Optional lounge access, charged on top of the membership.' },
+];
+
+const KIND_NAMES: Record<Kind, string> = {
+  main: 'Membership category (main member)',
+  household: 'Partner and junior members option',
+  add_on: 'Optional extra (tickbox)',
+  lounge: 'Pheiffer Lounge option',
+};
+
+interface CatForm {
+  id: string | null;
+  label: string;
+  note: string;
+  kind: Kind;
+  includes_partner: boolean;
+  is_minor: boolean;
+  price: string;
+  active: boolean;
+  sort_order: string;
+}
+
+interface EbForm {
+  id: string | null;
+  label: string;
+  start_date: string;
+  end_date: string;
+  discount_pct: string;
+  active: boolean;
+}
+
+const slugify = (v: string) =>
+  v
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'category';
 
 const reasonLabels: Record<MembershipPriceHistory['reason'], string> = {
   created: 'Created',
@@ -31,6 +84,9 @@ export default function AdminMembershipPricesPage() {
   const [years, setYears] = useState<MembershipYear[]>([]);
   const [year, setYear] = useState<number | null>(null);
   const [prices, setPrices] = useState<MembershipPrice[]>([]);
+  const [earlyBirds, setEarlyBirds] = useState<MembershipEarlyBird[]>([]);
+  const [catForm, setCatForm] = useState<CatForm | null>(null);
+  const [ebForm, setEbForm] = useState<EbForm | null>(null);
   const [history, setHistory] = useState<MembershipPriceHistory[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -63,6 +119,9 @@ export default function AdminMembershipPricesPage() {
   useEffect(() => {
     if (year !== null) {
       loadPrices(year);
+      loadEarlyBirds(year);
+      setCatForm(null);
+      setEbForm(null);
       if (showHistory) loadHistory(year);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -108,6 +167,19 @@ export default function AdminMembershipPricesPage() {
     setPrices((data ?? []) as MembershipPrice[]);
   }
 
+  async function loadEarlyBirds(y: number) {
+    const { data, error } = await supabase
+      .from('membership_early_bird')
+      .select('*')
+      .eq('year', y)
+      .order('start_date', { ascending: true });
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't load early bird discounts: ${error.message}` });
+      return;
+    }
+    setEarlyBirds((data ?? []) as MembershipEarlyBird[]);
+  }
+
   async function loadHistory(y: number) {
     const { data, error } = await supabase
       .from('membership_price_history')
@@ -125,6 +197,7 @@ export default function AdminMembershipPricesPage() {
   async function refresh() {
     if (year === null) return;
     await loadPrices(year);
+    await loadEarlyBirds(year);
     if (showHistory) await loadHistory(year);
   }
 
@@ -162,6 +235,168 @@ export default function AdminMembershipPricesPage() {
     setMessage({ type: 'positive', text: `${p.label} is now ${formatRand(newPrice)}.` });
     refresh();
   }
+
+  // ----- Categories: add, change, remove -----
+  function openNewCategory(kind: Kind) {
+    const nextSort = prices.reduce((m, p) => Math.max(m, p.sort_order), 0) + 10;
+    setEbForm(null);
+    setCatForm({
+      id: null,
+      label: '',
+      note: '',
+      kind,
+      includes_partner: false,
+      is_minor: false,
+      price: '',
+      active: true,
+      sort_order: String(nextSort),
+    });
+    setMessage(null);
+  }
+
+  function openEditCategory(p: MembershipPrice) {
+    setEbForm(null);
+    setCatForm({
+      id: p.id,
+      label: p.label,
+      note: p.note ?? '',
+      kind: p.kind,
+      includes_partner: p.includes_partner,
+      is_minor: p.is_minor,
+      price: String(p.price),
+      active: p.active,
+      sort_order: String(p.sort_order),
+    });
+    setMessage(null);
+  }
+
+  async function saveCategory() {
+    if (!catForm || year === null) return;
+    const label = catForm.label.trim();
+    const price = Math.round(Number(catForm.price.replace(',', '.')) * 100) / 100;
+    const sort = Number(catForm.sort_order);
+    if (!label) return setMessage({ type: 'negative', text: 'Enter a name for the category.' });
+    if (catForm.price.trim() === '' || Number.isNaN(price) || price < 0)
+      return setMessage({ type: 'negative', text: 'Enter a valid price.' });
+    if (!Number.isFinite(sort)) return setMessage({ type: 'negative', text: 'Enter a number for the order.' });
+
+    const fields = {
+      label,
+      note: catForm.note.trim() || null,
+      kind: catForm.kind,
+      includes_partner: catForm.kind === 'main' && catForm.includes_partner,
+      is_minor: catForm.kind === 'household' && catForm.is_minor,
+      price,
+      active: catForm.active,
+      sort_order: Math.round(sort),
+    };
+
+    setBusy(true);
+    setMessage(null);
+    let error;
+    if (catForm.id) {
+      ({ error } = await supabase.from('membership_prices').update(fields).eq('id', catForm.id));
+    } else {
+      let key = slugify(label);
+      while (prices.some((p) => p.category_key === key)) key = `${slugify(label)}_${Math.random().toString(36).slice(2, 6)}`;
+      ({ error } = await supabase
+        .from('membership_prices')
+        .insert({ ...fields, year, category_key: key, last_change_reason: 'created' }));
+    }
+    setBusy(false);
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't save the category: ${error.message}` });
+      return;
+    }
+    setMessage({ type: 'positive', text: catForm.id ? `${label} saved.` : `${label} added to ${year}.` });
+    setCatForm(null);
+    refresh();
+  }
+
+  async function deleteCategory(p: MembershipPrice) {
+    const ok = window.confirm(
+      `Delete "${p.label}" from the ${p.year} price list?\n\nIt disappears from the application form. Applications already received keep their own copy. If you may want it back, hide it instead.`
+    );
+    if (!ok) return;
+    setBusy(true);
+    const { error } = await supabase.from('membership_prices').delete().eq('id', p.id);
+    setBusy(false);
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't delete the category: ${error.message}` });
+      return;
+    }
+    setCatForm(null);
+    setMessage({ type: 'positive', text: `${p.label} deleted.` });
+    refresh();
+  }
+
+  // ----- Early bird discounts -----
+  function openNewEarlyBird() {
+    setCatForm(null);
+    setEbForm({ id: null, label: 'Early bird', start_date: '', end_date: '', discount_pct: '', active: true });
+    setMessage(null);
+  }
+
+  function openEditEarlyBird(w: MembershipEarlyBird) {
+    setCatForm(null);
+    setEbForm({
+      id: w.id,
+      label: w.label,
+      start_date: w.start_date,
+      end_date: w.end_date,
+      discount_pct: String(w.discount_pct),
+      active: w.active,
+    });
+    setMessage(null);
+  }
+
+  async function saveEarlyBird() {
+    if (!ebForm || year === null) return;
+    const pct = Math.round(Number(ebForm.discount_pct.replace(',', '.')) * 100) / 100;
+    if (!ebForm.label.trim()) return setMessage({ type: 'negative', text: 'Enter a name, for example Early bird.' });
+    if (!ebForm.start_date || !ebForm.end_date) return setMessage({ type: 'negative', text: 'Choose a start and end date.' });
+    if (ebForm.end_date < ebForm.start_date) return setMessage({ type: 'negative', text: 'The end date is before the start date.' });
+    if (ebForm.discount_pct.trim() === '' || Number.isNaN(pct) || pct <= 0 || pct > 100)
+      return setMessage({ type: 'negative', text: 'Enter a discount percentage between 0 and 100.' });
+
+    const fields = {
+      label: ebForm.label.trim(),
+      start_date: ebForm.start_date,
+      end_date: ebForm.end_date,
+      discount_pct: pct,
+      active: ebForm.active,
+    };
+    setBusy(true);
+    setMessage(null);
+    const { error } = ebForm.id
+      ? await supabase.from('membership_early_bird').update(fields).eq('id', ebForm.id)
+      : await supabase.from('membership_early_bird').insert({ ...fields, year });
+    setBusy(false);
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't save the early bird: ${error.message}` });
+      return;
+    }
+    setMessage({ type: 'positive', text: 'Early bird saved.' });
+    setEbForm(null);
+    loadEarlyBirds(year);
+  }
+
+  async function deleteEarlyBird(w: MembershipEarlyBird) {
+    if (!window.confirm(`Delete "${w.label}" (${formatDay(w.start_date)} to ${formatDay(w.end_date)})?`)) return;
+    setBusy(true);
+    const { error } = await supabase.from('membership_early_bird').delete().eq('id', w.id);
+    setBusy(false);
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't delete the early bird: ${error.message}` });
+      return;
+    }
+    setEbForm(null);
+    setMessage({ type: 'positive', text: 'Early bird deleted.' });
+    if (year !== null) loadEarlyBirds(year);
+  }
+
+  const earlyBirdWindows = earlyBirds.map((w) => ({ ...w, discount_pct: Number(w.discount_pct) }));
+  const highlightEB = nextEarlyBird(earlyBirdWindows);
 
   // ----- Reduction proposals -----
   async function acceptOne(p: MembershipPrice) {
@@ -344,9 +579,9 @@ export default function AdminMembershipPricesPage() {
     if (next && year !== null) loadHistory(year);
   }
 
-  function renderRows(group: 'membership' | 'lounge') {
+  function renderRows(kind: Kind) {
     return prices
-      .filter((p) => p.price_group === group)
+      .filter((p) => p.kind === kind)
       .map((p) => {
         const due = p.active && isReviewDue(p.price_updated_at);
         const editing = editingId === p.id;
@@ -354,7 +589,22 @@ export default function AdminMembershipPricesPage() {
           <tr key={p.id}>
             <td>
               {p.label}
+              {!p.active && <span className="text-xs text-[var(--fiori-text-subtle)]"> (hidden on the form)</span>}
+              {p.kind === 'main' && p.includes_partner && (
+                <span className="text-xs text-[var(--fiori-text-subtle)]"> (includes a partner)</span>
+              )}
+              {p.kind === 'household' && p.is_minor && (
+                <span className="text-xs text-[var(--fiori-text-subtle)]"> (under 18, parent signs)</span>
+              )}
               {p.note && <div className="text-xs text-[var(--fiori-text-subtle)]">{p.note}</div>}
+              {p.kind === 'main' && highlightEB && (
+                <div className="text-xs" style={{ color: 'var(--fiori-positive)' }}>
+                  {highlightEB.label} price {formatRand(discountedPrice(Number(p.price), highlightEB.discount_pct))}
+                  {earlyBirdStatus(highlightEB) === 'active'
+                    ? ` until ${formatDay(highlightEB.end_date)}`
+                    : ` from ${formatDay(highlightEB.start_date)} to ${formatDay(highlightEB.end_date)}`}
+                </div>
+              )}
             </td>
             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
               {editing ? (
@@ -410,9 +660,14 @@ export default function AdminMembershipPricesPage() {
                   </button>
                 </>
               ) : (
-                <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => startEdit(p)}>
-                  Edit
-                </button>
+                <>
+                  <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => startEdit(p)}>
+                    Edit price
+                  </button>{' '}
+                  <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => openEditCategory(p)}>
+                    Details
+                  </button>
+                </>
               )}
             </td>
           </tr>
@@ -566,7 +821,8 @@ export default function AdminMembershipPricesPage() {
             {formatRand(
               reducedPrice(1310, -(Number(copyPct) || 0), copyRounding)
             )}
-            . You can edit any price afterwards.
+            . You can edit any price afterwards. Categories are copied too; early bird discounts are not, because their
+            dates belong to one year.
           </p>
           <button className="fiori-btn fiori-btn-emphasized" onClick={doCopy} disabled={busy}>
             {busy ? 'Copying…' : 'Create price list'}
@@ -624,6 +880,113 @@ export default function AdminMembershipPricesPage() {
         </div>
       )}
 
+      {catForm && (
+        <div className="fiori-panel rounded-sm p-6 mb-6">
+          <h2 className="text-sm font-semibold mb-4">
+            {catForm.id ? `Edit category (${year})` : `Add a category to ${year}`}
+          </h2>
+          <div className="grid grid-cols-2 gap-4 mb-4">
+            <div>
+              <label className="fiori-label">Name *</label>
+              <input
+                className="fiori-input"
+                value={catForm.label}
+                onChange={(e) => setCatForm({ ...catForm, label: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="fiori-label">Where it appears</label>
+              <select
+                className="fiori-input"
+                value={catForm.kind}
+                onChange={(e) => setCatForm({ ...catForm, kind: e.target.value as Kind })}
+              >
+                {(Object.keys(KIND_NAMES) as Kind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {KIND_NAMES[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="fiori-label">Price (R) *</label>
+              <input
+                className="fiori-input"
+                inputMode="decimal"
+                value={catForm.price}
+                onChange={(e) => setCatForm({ ...catForm, price: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="fiori-label">Order on the form</label>
+              <input
+                className="fiori-input"
+                inputMode="numeric"
+                value={catForm.sort_order}
+                onChange={(e) => setCatForm({ ...catForm, sort_order: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="fiori-label">Note shown under the name (optional)</label>
+              <input
+                className="fiori-input"
+                value={catForm.note}
+                onChange={(e) => setCatForm({ ...catForm, note: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="grid gap-2 mb-4">
+            {catForm.kind === 'main' && (
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={catForm.includes_partner}
+                  onChange={(e) => setCatForm({ ...catForm, includes_partner: e.target.checked })}
+                />
+                This category includes a partner (the applicant must add their partner, at no extra cost)
+              </label>
+            )}
+            {catForm.kind === 'household' && (
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={catForm.is_minor}
+                  onChange={(e) => setCatForm({ ...catForm, is_minor: e.target.checked })}
+                />
+                Under 18: a parent or guardian signs the waiver
+              </label>
+            )}
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={catForm.active}
+                onChange={(e) => setCatForm({ ...catForm, active: e.target.checked })}
+              />
+              Show on the application form
+            </label>
+          </div>
+          <button className="fiori-btn fiori-btn-emphasized" disabled={busy} onClick={saveCategory}>
+            {busy ? 'Saving…' : 'Save category'}
+          </button>{' '}
+          <button className="fiori-btn fiori-btn-ghost" onClick={() => setCatForm(null)}>
+            Cancel
+          </button>
+          {catForm.id && (
+            <button
+              className="fiori-btn fiori-btn-ghost"
+              style={{ color: 'var(--fiori-negative)', float: 'right' }}
+              disabled={busy}
+              onClick={() => {
+                const p = prices.find((x) => x.id === catForm.id);
+                if (p) deleteCategory(p);
+              }}
+            >
+              Delete category
+            </button>
+          )}
+        </div>
+      )}
+
       <table className="fiori-table">
         <thead>
           <tr>
@@ -636,20 +999,160 @@ export default function AdminMembershipPricesPage() {
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <td colSpan={6} className="font-semibold bg-[var(--fiori-bg)]">
-              Membership categories
-            </td>
-          </tr>
-          {renderRows('membership')}
-          <tr>
-            <td colSpan={6} className="font-semibold bg-[var(--fiori-bg)]">
-              Additional: Pheiffer Lounge (16 events)
-            </td>
-          </tr>
-          {renderRows('lounge')}
+          {KIND_GROUPS.map((g) => (
+            <Fragment key={g.kind}>
+              <tr>
+                <td colSpan={6} className="bg-[var(--fiori-bg)]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-semibold">{g.title}</span>
+                      <div className="text-xs text-[var(--fiori-text-subtle)]">{g.hint}</div>
+                    </div>
+                    <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => openNewCategory(g.kind)}>
+                      + Add
+                    </button>
+                  </div>
+                </td>
+              </tr>
+              {renderRows(g.kind)}
+              {!prices.some((p) => p.kind === g.kind) && (
+                <tr>
+                  <td colSpan={6} className="text-center text-[var(--fiori-text-subtle)] py-3">
+                    None for {year}.
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          ))}
         </tbody>
       </table>
+
+      <div className="fiori-panel rounded-sm p-6 mt-8">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <h2 className="text-sm font-semibold">Early bird discount for {year}</h2>
+          <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={openNewEarlyBird}>
+            + Add early bird
+          </button>
+        </div>
+        <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
+          A percentage taken off the main membership category (not students, extras or lounge) for applications
+          submitted between the start and end dates, inclusive, in South African time. The application form then shows
+          the discounted prices.
+        </p>
+
+        {ebForm && (
+          <div className="rounded-sm border p-4 mb-4" style={{ borderColor: 'var(--fiori-border)' }}>
+            <div className="grid grid-cols-4 gap-4 mb-4">
+              <div>
+                <label className="fiori-label">Name *</label>
+                <input
+                  className="fiori-input"
+                  value={ebForm.label}
+                  onChange={(e) => setEbForm({ ...ebForm, label: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="fiori-label">Start date *</label>
+                <input
+                  className="fiori-input"
+                  type="date"
+                  value={ebForm.start_date}
+                  onChange={(e) => setEbForm({ ...ebForm, start_date: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="fiori-label">End date *</label>
+                <input
+                  className="fiori-input"
+                  type="date"
+                  value={ebForm.end_date}
+                  onChange={(e) => setEbForm({ ...ebForm, end_date: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="fiori-label">Discount (%) *</label>
+                <input
+                  className="fiori-input"
+                  inputMode="decimal"
+                  value={ebForm.discount_pct}
+                  onChange={(e) => setEbForm({ ...ebForm, discount_pct: e.target.value })}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-sm cursor-pointer mb-4">
+              <input
+                type="checkbox"
+                checked={ebForm.active}
+                onChange={(e) => setEbForm({ ...ebForm, active: e.target.checked })}
+              />
+              Active
+            </label>
+            <button className="fiori-btn fiori-btn-emphasized" disabled={busy} onClick={saveEarlyBird}>
+              {busy ? 'Saving…' : 'Save early bird'}
+            </button>{' '}
+            <button className="fiori-btn fiori-btn-ghost" onClick={() => setEbForm(null)}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+        <table className="fiori-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>From</th>
+              <th>To</th>
+              <th style={{ textAlign: 'right' }}>Discount</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {earlyBirds.length === 0 && (
+              <tr>
+                <td colSpan={6} className="text-center text-[var(--fiori-text-subtle)] py-4">
+                  No early bird set for {year}.
+                </td>
+              </tr>
+            )}
+            {earlyBirds.map((w) => {
+              const st = earlyBirdStatus(w);
+              return (
+                <tr key={w.id}>
+                  <td>{w.label}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{formatDay(w.start_date)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{formatDay(w.end_date)}</td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{formatPct(Number(w.discount_pct))}</td>
+                  <td>
+                    {!w.active ? (
+                      'Switched off'
+                    ) : st === 'active' ? (
+                      <span style={{ color: 'var(--fiori-positive)' }}>Running now</span>
+                    ) : st === 'upcoming' ? (
+                      'Starts later'
+                    ) : (
+                      'Ended'
+                    )}
+                  </td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => openEditEarlyBird(w)}>
+                      Edit
+                    </button>{' '}
+                    <button
+                      className="fiori-btn fiori-btn-ghost"
+                      style={{ color: 'var(--fiori-negative)' }}
+                      disabled={busy}
+                      onClick={() => deleteEarlyBird(w)}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
 
       <div className="grid grid-cols-2 gap-6 mt-8">
         <div className="fiori-panel rounded-sm p-6">

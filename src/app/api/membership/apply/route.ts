@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Resend } from 'resend';
 import {
-  ADD_ON_CATEGORY_KEYS,
   ApplicationPayload,
   BANK_DETAILS,
   MAX_MEMBERS,
-  PARTNER_CATEGORY_KEYS,
-  RELATIONSHIPS,
+  PARTNER_RELATIONSHIP,
   SECTIONS,
 } from '@/lib/membershipForm';
-import { formatRand } from '@/lib/membershipPricing';
+import { currentEarlyBird, earlyBirdAmount, formatRand } from '@/lib/membershipPricing';
 import {
   emailRe,
   esc,
@@ -112,30 +110,43 @@ export async function POST(req: NextRequest) {
 
     const { data: priceRows, error: priceErr } = await db
       .from('membership_prices')
-      .select('id, category_key, label, price, price_group')
+      .select('id, category_key, label, price, kind, includes_partner, is_minor')
       .eq('year', year)
       .eq('active', true);
     if (priceErr || !priceRows) return fail('Membership prices are not available right now.', 500);
     const byKey = new Map(priceRows.map((r) => [r.category_key as string, r]));
 
     const main = byKey.get(p.main_category);
-    if (!main || main.price_group !== 'membership' || ADD_ON_CATEGORY_KEYS.includes(p.main_category)) {
+    if (!main || main.kind !== 'main') {
       return fail('The selected membership category is not available.');
     }
-    let membershipTotal = Number(main.price);
+    const mainPrice = Number(main.price);
+    let membershipTotal = mainPrice;
     const labelParts: string[] = [String(main.label)];
 
-    if (p.replacement_book) {
-      const book = byKey.get('replacement_book');
-      if (!book) return fail('The replacement book is not available.');
-      membershipTotal += Number(book.price);
-      labelParts.push(String(book.label));
+    // Optional extras (older saved drafts used a single replacement_book flag)
+    const legacyBook = (p as unknown as { replacement_book?: boolean }).replacement_book;
+    const addonKeys = Array.from(new Set([...(Array.isArray(p.addons) ? p.addons : []), ...(legacyBook ? ['replacement_book'] : [])]));
+    for (const key of addonKeys) {
+      const extra = byKey.get(String(key));
+      if (!extra || extra.kind !== 'add_on') return fail('One of the selected extras is not available.');
+      membershipTotal += Number(extra.price);
+      labelParts.push(String(extra.label));
     }
+
+    // Early bird: a percentage off the main category only, decided by the date of submission (South African time)
+    const { data: ebRows } = await db
+      .from('membership_early_bird')
+      .select('label, start_date, end_date, discount_pct, active')
+      .eq('year', year)
+      .eq('active', true);
+    const earlyBird = currentEarlyBird((ebRows ?? []).map((r) => ({ ...r, discount_pct: Number(r.discount_pct) })));
+    const discount = earlyBird ? Math.min(earlyBirdAmount(mainPrice, earlyBird.discount_pct), mainPrice) : 0;
 
     let lounge: { id: string; label: string; price: number } | null = null;
     if (p.lounge_key) {
       const row = byKey.get(p.lounge_key);
-      if (!row || row.price_group !== 'lounge') return fail('The selected lounge option is not available.');
+      if (!row || row.kind !== 'lounge') return fail('The selected lounge option is not available.');
       lounge = { id: row.id as string, label: String(row.label), price: Number(row.price) };
     }
 
@@ -143,15 +154,16 @@ export async function POST(req: NextRequest) {
     const submitted = Array.isArray(p.members) ? p.members : [];
     if (submitted.length > MAX_MEMBERS) return fail(`You can add up to ${MAX_MEMBERS} members.`);
 
-    const hasPartnerCategory = PARTNER_CATEGORY_KEYS.includes(p.main_category);
+    const hasPartnerCategory = !!main.includes_partner;
     const nowIso = new Date().toISOString();
     let membersTotal = 0;
     let partnerCount = 0;
     const members: Record<string, unknown>[] = [];
 
     for (const [i, m] of submitted.entries()) {
-      const rel = RELATIONSHIPS.find((r) => r.key === m.relationship);
-      if (!rel) return fail(`Member ${i + 1}: choose a relationship.`);
+      const isPartner = m.relationship === PARTNER_RELATIONSHIP;
+      const hh = isPartner ? null : byKey.get(String(m.relationship));
+      if (!isPartner && (!hh || hh.kind !== 'household')) return fail(`Member ${i + 1}: choose a relationship.`);
       const name = String(m.name ?? '').trim().slice(0, 120);
       const idNo = String(m.id_no ?? '').trim().slice(0, 40);
       if (!name) return fail(`Member ${i + 1}: enter a name and surname.`);
@@ -161,26 +173,24 @@ export async function POST(req: NextRequest) {
       }
 
       let cost = 0;
-      let roleLabel: string = rel.label;
-      if (rel.priceKey === null) {
+      let roleLabel = 'Partner';
+      if (isPartner) {
         partnerCount += 1;
-      } else {
-        const row = byKey.get(rel.priceKey);
-        if (!row) return fail(`${rel.label} is not available right now.`);
-        cost = Number(row.price);
-        roleLabel = String(row.label);
+      } else if (hh) {
+        cost = Number(hh.price);
+        roleLabel = String(hh.label);
       }
       membersTotal += cost;
 
       members.push({
-        relationship: rel.key,
+        relationship: String(m.relationship),
         role: roleLabel,
         name,
         id_no: idNo,
         email: String(m.email ?? '').trim().slice(0, 120),
         cell: String(m.cell ?? '').trim().slice(0, 40),
         cost,
-        minor: rel.minor,
+        minor: !isPartner && !!hh?.is_minor,
         waiver_accepted: true,
         waiver_name: String(m.waiver_name).trim().slice(0, 150),
         waiver_accepted_at: nowIso,
@@ -189,13 +199,13 @@ export async function POST(req: NextRequest) {
 
     if (partnerCount > 1) return fail('Only one partner can be added.');
     if (partnerCount === 1 && !hasPartnerCategory) {
-      return fail('To add a partner, choose a Member + Partner, Pensioner + Partner or Country + Partner category.');
+      return fail('To add a partner, choose a membership category that includes a partner.');
     }
     if (partnerCount === 0 && hasPartnerCategory) {
       return fail('Enter your partner details for the category you selected.');
     }
 
-    const total = Math.round((membershipTotal + membersTotal + (lounge?.price ?? 0)) * 100) / 100;
+    const total = Math.round((membershipTotal - discount + membersTotal + (lounge?.price ?? 0)) * 100) / 100;
 
     const sections = (Array.isArray(p.sections) ? p.sections : []).filter((s) =>
       (SECTIONS as readonly string[]).includes(s)
@@ -254,7 +264,9 @@ export async function POST(req: NextRequest) {
       physical_address: t(p.physical_address, 400),
       category_id: main.id as string,
       category_label: labelParts.join(', '),
-      category_price: membershipTotal,
+      category_price: membershipTotal, // before any early bird discount
+      discount_amount: discount,
+      discount_label: discount > 0 ? earlyBird?.label ?? null : null,
       lounge_id: lounge?.id ?? null,
       lounge_label: lounge?.label ?? null,
       lounge_price: lounge?.price ?? null,
@@ -329,6 +341,7 @@ export async function POST(req: NextRequest) {
         ['Year', String(year)],
         ['Category', labelParts.join(', ')],
         ...(lounge ? [['Pheiffer Lounge', lounge.label]] : []),
+        ...(discount > 0 ? [[`${earlyBird?.label ?? 'Early bird'} discount`, `-${formatRand(discount)}`]] : []),
       ]
         .map(([k, v]) => `<tr><td style="padding:4px 0;color:#6a6d70;">${esc(k)}:</td><td>${esc(v)}</td></tr>`)
         .join('');

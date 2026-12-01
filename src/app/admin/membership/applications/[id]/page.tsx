@@ -283,7 +283,14 @@ export default function AdminMembershipApplicationPage() {
         <h2 className="text-sm font-semibold mb-4">Payment and approval</h2>
 
         <div className="grid grid-cols-3 gap-4 mb-4">
-          <Info label="Total due">{formatRand(Number(app.total_due))}</Info>
+          <Info label="Total due">
+            {formatRand(Number(app.total_due))}
+            {Number(app.discount_amount) > 0 && (
+              <div className="text-xs text-[var(--fiori-text-subtle)]">
+                Includes {app.discount_label ?? 'early bird'} discount of {formatRand(Number(app.discount_amount))}
+              </div>
+            )}
+          </Info>
           <Info label="Proof of payment">
             {app.pop_url ? (
               <button type="button" className="fiori-btn fiori-btn-ghost" onClick={viewProof}>

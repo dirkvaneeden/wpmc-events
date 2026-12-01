@@ -64,3 +64,63 @@ export function parseMemberNo(value: string): { prefix: number; seq: number } | 
   if (!m) return null;
   return { prefix: Number(m[1]), seq: Number(m[2]) };
 }
+
+// ----- Early bird -----
+export interface EarlyBirdWindow {
+  label: string;
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  discount_pct: number;
+  active: boolean;
+}
+
+// Today's date in South Africa as YYYY-MM-DD (the club's calendar, whatever the server's time zone).
+export function todaySA(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Johannesburg',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+export function earlyBirdStatus(w: { start_date: string; end_date: string }, today: string = todaySA()): 'upcoming' | 'active' | 'ended' {
+  if (today < w.start_date) return 'upcoming';
+  if (today > w.end_date) return 'ended';
+  return 'active';
+}
+
+// The early bird that applies today (if windows overlap, the biggest percentage wins).
+export function currentEarlyBird<T extends EarlyBirdWindow>(list: T[], today: string = todaySA()): T | null {
+  const hits = list.filter((w) => w.active && earlyBirdStatus(w, today) === 'active');
+  hits.sort((a, b) => Number(b.discount_pct) - Number(a.discount_pct));
+  return hits[0] ?? null;
+}
+
+// The window to show in the admin price table: the active one, otherwise the next one coming up.
+export function nextEarlyBird<T extends EarlyBirdWindow>(list: T[], today: string = todaySA()): T | null {
+  const cur = currentEarlyBird(list, today);
+  if (cur) return cur;
+  const upcoming = list.filter((w) => w.active && earlyBirdStatus(w, today) === 'upcoming');
+  upcoming.sort((a, b) => a.start_date.localeCompare(b.start_date));
+  return upcoming[0] ?? null;
+}
+
+// The Rand amount a percentage takes off a price, to the cent.
+export function earlyBirdAmount(price: number, pct: number): number {
+  return Math.round(price * pct) / 100;
+}
+
+export function discountedPrice(price: number, pct: number): number {
+  return Math.max(0, Math.round((price - earlyBirdAmount(price, pct)) * 100) / 100);
+}
+
+// 10 -> "10%", 7.5 -> "7.5%"
+export function formatPct(pct: number): string {
+  return `${Number(pct)}%`;
+}
+
+// "2026-01-31" -> "31 Jan 2026"
+export function formatDay(day: string): string {
+  return new Date(`${day}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}

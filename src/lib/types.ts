@@ -157,10 +157,25 @@ export type MembershipPrice = {
   label: string;
   note: string | null;
   price_group: 'membership' | 'lounge';
+  kind: 'main' | 'household' | 'add_on' | 'lounge';
+  includes_partner: boolean;
+  is_minor: boolean;
   price: number;
   sort_order: number;
   active: boolean;
   price_updated_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MembershipEarlyBird = {
+  id: string;
+  year: number;
+  label: string;
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  discount_pct: number; // % off the main membership category
+  active: boolean;
   created_at: string;
   updated_at: string;
 };

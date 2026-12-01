@@ -21,6 +21,8 @@ export interface ApplicationRow {
   category_price: number | null;
   lounge_label: string | null;
   lounge_price: number | null;
+  discount_amount: number | null;
+  discount_label: string | null;
   total_due: number;
   partners: {
     role: string;

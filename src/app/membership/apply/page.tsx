@@ -3,11 +3,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
-import { MembershipPrice } from '@/lib/types';
-import { formatRand } from '@/lib/membershipPricing';
+import { MembershipEarlyBird, MembershipPrice } from '@/lib/types';
+import { currentEarlyBird, discountedPrice, earlyBirdAmount, formatDay, formatPct, formatRand } from '@/lib/membershipPricing';
 import FileField from '@/components/FileField';
 import {
-  ADD_ON_CATEGORY_KEYS,
   ApplicationPayload,
   BANK_DETAILS,
   DRAFT_DAYS,
@@ -16,11 +15,9 @@ import {
   MAX_POP_BYTES,
   MemberRowPayload,
   MINOR_WAIVER_TEXT,
-  PARTNER_CATEGORY_KEYS,
   PARTNER_NOTE,
+  PARTNER_RELATIONSHIP,
   POPIA_POINTS,
-  RELATIONSHIPS,
-  RelationshipKey,
   SECTIONS,
   WAIVER_PARAGRAPHS,
   WAIVER_TITLE,
@@ -46,7 +43,7 @@ const emptyForm: FormState = {
   postal_address: '',
   physical_address: '',
   main_category: '',
-  replacement_book: false,
+  addons: [],
   lounge_key: null,
   members: [],
   sections: [],
@@ -64,7 +61,7 @@ const emptyForm: FormState = {
 let uidCounter = 0;
 const newUid = () => `m${Date.now()}-${uidCounter++}`;
 
-const blankMember = (relationship: RelationshipKey): MemberRow => ({
+const blankMember = (relationship: string): MemberRow => ({
   uid: newUid(),
   relationship,
   name: '',
@@ -78,6 +75,7 @@ const blankMember = (relationship: RelationshipKey): MemberRow => ({
 export default function MembershipApplyPage() {
   const [year, setYear] = useState<number | null>(null);
   const [prices, setPrices] = useState<MembershipPrice[]>([]);
+  const [earlyBirds, setEarlyBirds] = useState<MembershipEarlyBird[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [closed, setClosed] = useState(false);
@@ -153,11 +151,21 @@ export default function MembershipApplyPage() {
       } else {
         setYear(useYear);
         setPrices(data as MembershipPrice[]);
+        const { data: eb } = await supabase
+          .from('membership_early_bird')
+          .select('*')
+          .eq('year', useYear)
+          .eq('active', true);
+        setEarlyBirds((eb ?? []) as MembershipEarlyBird[]);
         if (draftPayload) {
           const dp = draftPayload;
           setF({
             ...emptyForm,
             ...dp,
+            addons: [
+              ...(dp.addons ?? []),
+              ...((dp as { replacement_book?: boolean }).replacement_book ? ['replacement_book'] : []),
+            ],
             members: (dp.members ?? []).map((m) => ({ ...m, uid: newUid() })),
           } as FormState);
           setHasServerPop(draftHasPop);
@@ -172,41 +180,48 @@ export default function MembershipApplyPage() {
   }, []);
 
   const byKey = useMemo(() => new Map(prices.map((p) => [p.category_key, p])), [prices]);
-  const mainChoices = useMemo(
-    () => prices.filter((p) => p.price_group === 'membership' && !ADD_ON_CATEGORY_KEYS.includes(p.category_key)),
-    [prices]
+  const mainChoices = useMemo(() => prices.filter((p) => p.kind === 'main'), [prices]);
+  const addOns = useMemo(() => prices.filter((p) => p.kind === 'add_on'), [prices]);
+  const householdChoices = useMemo(() => prices.filter((p) => p.kind === 'household'), [prices]);
+  const loungePrices = useMemo(() => prices.filter((p) => p.kind === 'lounge'), [prices]);
+
+  // Early bird: taken off the main membership category, decided by today's date
+  const earlyBird = useMemo(
+    () => currentEarlyBird(earlyBirds.map((w) => ({ ...w, discount_pct: Number(w.discount_pct) }))),
+    [earlyBirds]
   );
-  const replacementBook = byKey.get('replacement_book');
-  const loungePrices = useMemo(() => prices.filter((p) => p.price_group === 'lounge'), [prices]);
 
-  const hasPartnerCategory = PARTNER_CATEGORY_KEYS.includes(f.main_category);
+  const mainRow = byKey.get(f.main_category);
+  const hasPartnerCategory = !!mainRow?.includes_partner;
+  const discount =
+    earlyBird && mainRow ? Math.min(earlyBirdAmount(Number(mainRow.price), earlyBird.discount_pct), Number(mainRow.price)) : 0;
 
-  function relCost(rel: RelationshipKey): number | null {
-    const def = RELATIONSHIPS.find((r) => r.key === rel);
-    if (!def || def.priceKey === null) return null; // included
-    const row = byKey.get(def.priceKey);
+  function relCost(rel: string): number | null {
+    if (rel === PARTNER_RELATIONSHIP) return null; // included in the main category
+    const row = byKey.get(rel);
     return row ? Number(row.price) : 0;
   }
 
   const lines = useMemo(() => {
     const out: { label: string; amount: number }[] = [];
-    const main = byKey.get(f.main_category);
-    if (main) out.push({ label: `Main member: ${main.label}`, amount: Number(main.price) });
-    if (f.replacement_book && replacementBook) {
-      out.push({ label: replacementBook.label, amount: Number(replacementBook.price) });
+    if (mainRow) out.push({ label: `Main member: ${mainRow.label}`, amount: Number(mainRow.price) });
+    if (discount > 0 && earlyBird) out.push({ label: `${earlyBird.label} discount (${formatPct(earlyBird.discount_pct)})`, amount: -discount });
+    for (const key of f.addons) {
+      const extra = byKey.get(key);
+      if (extra) out.push({ label: extra.label, amount: Number(extra.price) });
     }
     for (const m of f.members) {
-      const def = RELATIONSHIPS.find((r) => r.key === m.relationship);
       const cost = relCost(m.relationship);
       if (cost !== null && cost > 0) {
-        out.push({ label: `${def?.label}${m.name.trim() ? `: ${m.name.trim()}` : ''}`, amount: cost });
+        const name = byKey.get(m.relationship)?.label ?? '';
+        out.push({ label: `${name}${m.name.trim() ? `: ${m.name.trim()}` : ''}`, amount: cost });
       }
     }
     const lounge = loungePrices.find((p) => p.category_key === f.lounge_key);
     if (lounge) out.push({ label: lounge.label, amount: Number(lounge.price) });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [byKey, f.main_category, f.replacement_book, f.members, f.lounge_key, loungePrices, replacementBook]);
+  }, [byKey, mainRow, discount, earlyBird, f.addons, f.members, f.lounge_key, loungePrices]);
 
   const total = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
 
@@ -216,8 +231,16 @@ export default function MembershipApplyPage() {
       setMessage({ type: 'negative', text: `You can add up to ${MAX_MEMBERS} members.` });
       return;
     }
-    const partnerAllowed = hasPartnerCategory && !f.members.some((m) => m.relationship === 'partner');
-    upd('members', [...f.members, blankMember(partnerAllowed ? 'partner' : 'student_u25')]);
+    const partnerAllowed = hasPartnerCategory && !f.members.some((m) => m.relationship === PARTNER_RELATIONSHIP);
+    const first = partnerAllowed ? PARTNER_RELATIONSHIP : householdChoices[0]?.category_key;
+    if (!first) {
+      setMessage({
+        type: 'negative',
+        text: 'There is nothing more to add. A partner can only be added with a category that includes one.',
+      });
+      return;
+    }
+    upd('members', [...f.members, blankMember(first)]);
   }
 
   function updateMember(uid: string, patch: Partial<MemberRowPayload>) {
@@ -250,10 +273,10 @@ export default function MembershipApplyPage() {
     if (!f.postal_address.trim()) return 'Enter your postal address.';
     if (!f.main_category) return 'Choose your membership category.';
 
-    const partners = f.members.filter((m) => m.relationship === 'partner').length;
+    const partners = f.members.filter((m) => m.relationship === PARTNER_RELATIONSHIP).length;
     if (partners > 1) return 'Only one partner can be added.';
     if (partners === 1 && !hasPartnerCategory) {
-      return 'To add a partner, choose a Member + Partner, Pensioner + Partner or Country + Partner category.';
+      return 'To add a partner, choose a membership category that includes a partner.';
     }
     if (partners === 0 && hasPartnerCategory) return 'Add your partner in the partner and junior members table.';
     for (const [i, m] of f.members.entries()) {
@@ -525,9 +548,18 @@ export default function MembershipApplyPage() {
         <div className="fiori-panel rounded-sm p-6 mb-6">
           <h2 className="text-sm font-semibold mb-1">Membership category *</h2>
           <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
-            Choose the category for the main member. Adding a partner? Choose a category with Partner in its name, and
+            Choose the category for the main member. Adding a partner? Choose a category that includes a partner, and
             add the partner and any children in the table further down.
           </p>
+          {earlyBird && (
+            <div
+              className="mb-3 px-3 py-2 text-sm rounded-sm border"
+              style={{ borderColor: 'var(--fiori-positive)', background: '#f1faf4', color: 'var(--fiori-positive)' }}
+            >
+              <strong>{earlyBird.label}:</strong> {formatPct(earlyBird.discount_pct)} off the main membership fee
+              when you submit by {formatDay(earlyBird.end_date)}.
+            </div>
+          )}
           <div className="border rounded-sm" style={{ borderColor: 'var(--fiori-border)' }}>
             {mainChoices.map((p, i) => (
               <label
@@ -545,20 +577,42 @@ export default function MembershipApplyPage() {
                   {p.label}
                   {p.note && <span className="block text-xs text-[var(--fiori-text-subtle)]">{p.note}</span>}
                 </span>
-                <span className="text-sm whitespace-nowrap">{formatRand(Number(p.price))}</span>
+                <span className="text-sm whitespace-nowrap text-right">
+                  {earlyBird ? (
+                    <>
+                      <s className="text-[var(--fiori-text-subtle)]">{formatRand(Number(p.price))}</s>{' '}
+                      <strong style={{ color: 'var(--fiori-positive)' }}>
+                        {formatRand(discountedPrice(Number(p.price), earlyBird.discount_pct))}
+                      </strong>
+                    </>
+                  ) : (
+                    formatRand(Number(p.price))
+                  )}
+                </span>
               </label>
             ))}
           </div>
-          {replacementBook && (
-            <label className="flex items-center gap-3 mt-3 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={f.replacement_book}
-                onChange={(e) => upd('replacement_book', e.target.checked)}
-              />
-              <span className="flex-1">{replacementBook.label} (optional)</span>
-              <span className="whitespace-nowrap">{formatRand(Number(replacementBook.price))}</span>
-            </label>
+          {addOns.length > 0 && (
+            <div className="mt-3 grid gap-2">
+              {addOns.map((a) => (
+                <label key={a.id} className="flex items-center gap-3 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={f.addons.includes(a.category_key)}
+                    onChange={() =>
+                      upd(
+                        'addons',
+                        f.addons.includes(a.category_key)
+                          ? f.addons.filter((k) => k !== a.category_key)
+                          : [...f.addons, a.category_key]
+                      )
+                    }
+                  />
+                  <span className="flex-1">{a.label} (optional)</span>
+                  <span className="whitespace-nowrap">{formatRand(Number(a.price))}</span>
+                </label>
+              ))}
+            </div>
           )}
           <p className="text-xs text-[var(--fiori-text-subtle)] mt-3">{PARTNER_NOTE}</p>
           <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">{FREE_ENTRY_NOTE}</p>
@@ -566,8 +620,8 @@ export default function MembershipApplyPage() {
 
         {loungePrices.length > 0 && (
           <div className="fiori-panel rounded-sm p-6 mb-6">
-            <h2 className="text-sm font-semibold mb-1">Additional: access to the Pheiffer Lounge area for 16 events</h2>
-            <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">Optional. This is charged on top of the membership fee.</p>
+            <h2 className="text-sm font-semibold mb-1">Additional: Pheiffer Lounge access</h2>
+            <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">Optional. This is charged on top of the membership fee.{loungePrices[0]?.note ? ` ${loungePrices[0].note}.` : ''}</p>
             <div className="border rounded-sm" style={{ borderColor: 'var(--fiori-border)' }}>
               <label className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer">
                 <input type="radio" name="lounge" checked={f.lounge_key === null} onChange={() => upd('lounge_key', null)} />
@@ -682,7 +736,8 @@ export default function MembershipApplyPage() {
 
           <div className="grid gap-4 mb-4">
             {f.members.map((m, i) => {
-              const def = RELATIONSHIPS.find((r) => r.key === m.relationship);
+              const hh = byKey.get(m.relationship);
+              const isMinor = !!hh?.is_minor;
               const cost = relCost(m.relationship);
               const partnerTaken = f.members.some((x) => x.uid !== m.uid && x.relationship === 'partner');
               return (
@@ -709,18 +764,16 @@ export default function MembershipApplyPage() {
                       <select
                         className="fiori-input"
                         value={m.relationship}
-                        onChange={(e) => updateMember(m.uid, { relationship: e.target.value as RelationshipKey })}
+                        onChange={(e) => updateMember(m.uid, { relationship: e.target.value })}
                       >
-                        {RELATIONSHIPS.map((r) => {
-                          const c = relCost(r.key);
-                          const disabled = r.key === 'partner' && (!hasPartnerCategory || partnerTaken);
-                          return (
-                            <option key={r.key} value={r.key} disabled={disabled}>
-                              {r.label}
-                              {c === null ? ' (included in your category)' : ` (${formatRand(c)})`}
-                            </option>
-                          );
-                        })}
+                        <option value={PARTNER_RELATIONSHIP} disabled={!hasPartnerCategory || partnerTaken}>
+                          Partner (included in your category)
+                        </option>
+                        {householdChoices.map((r) => (
+                          <option key={r.id} value={r.category_key}>
+                            {r.label} ({formatRand(Number(r.price))})
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -756,14 +809,14 @@ export default function MembershipApplyPage() {
                         onChange={(e) => updateMember(m.uid, { waiver_accepted: e.target.checked })}
                       />
                       <span>
-                        {def?.minor
+                        {isMinor
                           ? 'I am the parent, guardian or curator. I have read the waiver and indemnity and accept it on behalf of this person.'
                           : 'I have read the waiver and indemnity and accept it.'}
                       </span>
                     </label>
                     <div className="max-w-sm">
                       <label className="fiori-label">
-                        {def?.minor ? 'Parent or guardian full name to sign *' : 'Type full name to sign *'}
+                        {isMinor ? 'Parent or guardian full name to sign *' : 'Type full name to sign *'}
                       </label>
                       <input
                         className="fiori-input"
@@ -794,7 +847,7 @@ export default function MembershipApplyPage() {
             {lines.map((l, i) => (
               <div key={i} className="flex justify-between text-sm py-0.5">
                 <span>{l.label}</span>
-                <span>{formatRand(l.amount)}</span>
+                <span>{l.amount < 0 ? `-${formatRand(-l.amount)}` : formatRand(l.amount)}</span>
               </div>
             ))}
             <div className="flex justify-between font-semibold pt-2 mt-2 border-t" style={{ borderColor: 'var(--fiori-border)' }}>

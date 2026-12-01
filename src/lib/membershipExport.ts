@@ -39,7 +39,9 @@ export async function downloadApplicationsXlsx(rows: ApplicationRow[], filename?
     { header: 'Postal address', key: 'postal', width: 30 },
     { header: 'Physical address', key: 'physical', width: 30 },
     { header: 'Category', key: 'category', width: 30 },
-    { header: 'Category price', key: 'category_price', width: 14 },
+    { header: 'Category price (before discount)', key: 'category_price', width: 16 },
+    { header: 'Early bird discount', key: 'discount', width: 14 },
+    { header: 'Early bird name', key: 'discount_label', width: 18 },
     { header: 'Lounge', key: 'lounge', width: 26 },
     { header: 'Lounge price', key: 'lounge_price', width: 13 },
     { header: 'No. of dependants', key: 'dep_count', width: 12 },
@@ -79,6 +81,8 @@ export async function downloadApplicationsXlsx(rows: ApplicationRow[], filename?
       physical: r.physical_address ?? '',
       category: r.category_label ?? '',
       category_price: r.category_price ?? null,
+      discount: Number(r.discount_amount) > 0 ? Number(r.discount_amount) : null,
+      discount_label: Number(r.discount_amount) > 0 ? (r.discount_label ?? '') : '',
       lounge: r.lounge_label ?? '',
       lounge_price: r.lounge_price ?? null,
       dep_count: (r.partners ?? []).length,
@@ -93,7 +97,7 @@ export async function downloadApplicationsXlsx(rows: ApplicationRow[], filename?
       notes: r.admin_notes ?? '',
     });
   }
-  for (const key of ['category_price', 'lounge_price', 'total']) ws.getColumn(key).numFmt = '"R" #,##0.00';
+  for (const key of ['category_price', 'discount', 'lounge_price', 'total']) ws.getColumn(key).numFmt = '"R" #,##0.00';
 
   // ----- Dependants -----
   const wd = wb.addWorksheet('Dependants', { views: [{ state: 'frozen', ySplit: 1 }] });
