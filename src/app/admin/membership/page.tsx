@@ -148,7 +148,7 @@ export default function AdminMembershipPricesPage() {
     if (list.length > 0) {
       const thisYear = new Date().getFullYear();
       setYear(
-        selectYear ?? (year && list.some((y) => y.year === year) ? year : (list.find((y) => y.year === thisYear) ?? list[0]).year)
+        selectYear ?? (year && list.some((y) => y.year === year) ? year : (list.find((y) => y.is_open) ?? list.find((y) => y.year === thisYear) ?? list[0]).year)
       );
     }
     setLoading(false);
