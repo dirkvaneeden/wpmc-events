@@ -193,8 +193,16 @@ export default function MembershipApplyPage() {
 
   const mainRow = byKey.get(f.main_category);
   const hasPartnerCategory = !!mainRow?.includes_partner;
-  const discount =
-    earlyBird && mainRow ? Math.min(earlyBirdAmount(Number(mainRow.price), earlyBird.discount_pct), Number(mainRow.price)) : 0;
+  // Early bird applies to every price: main category, extras, partner and junior members, and lounge
+  const priceTag = (price: number) =>
+    earlyBird ? (
+      <>
+        <s className="text-[var(--fiori-text-subtle)]">{formatRand(price)}</s>{' '}
+        <strong style={{ color: 'var(--fiori-positive)' }}>{formatRand(discountedPrice(price, earlyBird.discount_pct))}</strong>
+      </>
+    ) : (
+      formatRand(price)
+    );
 
   function relCost(rel: string): number | null {
     if (rel === PARTNER_RELATIONSHIP) return null; // included in the main category
@@ -205,7 +213,6 @@ export default function MembershipApplyPage() {
   const lines = useMemo(() => {
     const out: { label: string; amount: number }[] = [];
     if (mainRow) out.push({ label: `Main member: ${mainRow.label}`, amount: Number(mainRow.price) });
-    if (discount > 0 && earlyBird) out.push({ label: `${earlyBird.label} discount (${formatPct(earlyBird.discount_pct)})`, amount: -discount });
     for (const key of f.addons) {
       const extra = byKey.get(key);
       if (extra) out.push({ label: extra.label, amount: Number(extra.price) });
@@ -219,9 +226,13 @@ export default function MembershipApplyPage() {
     }
     const lounge = loungePrices.find((p) => p.category_key === f.lounge_key);
     if (lounge) out.push({ label: lounge.label, amount: Number(lounge.price) });
+    if (earlyBird) {
+      const off = Math.round(out.reduce((sum, l) => sum + earlyBirdAmount(l.amount, earlyBird.discount_pct), 0) * 100) / 100;
+      if (off > 0) out.push({ label: `${earlyBird.label} discount (${formatPct(earlyBird.discount_pct)} off all prices)`, amount: -off });
+    }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [byKey, mainRow, discount, earlyBird, f.addons, f.members, f.lounge_key, loungePrices]);
+  }, [byKey, mainRow, earlyBird, f.addons, f.members, f.lounge_key, loungePrices]);
 
   const total = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
 
@@ -556,8 +567,8 @@ export default function MembershipApplyPage() {
               className="mb-3 px-3 py-2 text-sm rounded-sm border"
               style={{ borderColor: 'var(--fiori-positive)', background: '#f1faf4', color: 'var(--fiori-positive)' }}
             >
-              <strong>{earlyBird.label}:</strong> {formatPct(earlyBird.discount_pct)} off the main membership fee
-              when you submit by {formatDay(earlyBird.end_date)}.
+              <strong>{earlyBird.label}:</strong> {formatPct(earlyBird.discount_pct)} off all prices (membership, partner and
+              junior members, extras and lounge) when you submit by {formatDay(earlyBird.end_date)}.
             </div>
           )}
           <div className="border rounded-sm" style={{ borderColor: 'var(--fiori-border)' }}>
@@ -577,18 +588,7 @@ export default function MembershipApplyPage() {
                   {p.label}
                   {p.note && <span className="block text-xs text-[var(--fiori-text-subtle)]">{p.note}</span>}
                 </span>
-                <span className="text-sm whitespace-nowrap text-right">
-                  {earlyBird ? (
-                    <>
-                      <s className="text-[var(--fiori-text-subtle)]">{formatRand(Number(p.price))}</s>{' '}
-                      <strong style={{ color: 'var(--fiori-positive)' }}>
-                        {formatRand(discountedPrice(Number(p.price), earlyBird.discount_pct))}
-                      </strong>
-                    </>
-                  ) : (
-                    formatRand(Number(p.price))
-                  )}
-                </span>
+                <span className="text-sm whitespace-nowrap text-right">{priceTag(Number(p.price))}</span>
               </label>
             ))}
           </div>
@@ -609,7 +609,7 @@ export default function MembershipApplyPage() {
                     }
                   />
                   <span className="flex-1">{a.label} (optional)</span>
-                  <span className="whitespace-nowrap">{formatRand(Number(a.price))}</span>
+                  <span className="whitespace-nowrap">{priceTag(Number(a.price))}</span>
                 </label>
               ))}
             </div>
@@ -635,12 +635,137 @@ export default function MembershipApplyPage() {
                 >
                   <input type="radio" name="lounge" checked={f.lounge_key === p.category_key} onChange={() => upd('lounge_key', p.category_key)} />
                   <span className="flex-1">{p.label}</span>
-                  <span className="whitespace-nowrap">{formatRand(Number(p.price))}</span>
+                  <span className="whitespace-nowrap">{priceTag(Number(p.price))}</span>
                 </label>
               ))}
             </div>
           </div>
         )}
+
+        <div className="fiori-panel rounded-sm p-6 mb-6">
+          <h2 className="text-sm font-semibold mb-1">Partner and junior members</h2>
+          <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
+            Add each person who is joining with you. Each person accepts the same waiver and indemnity (the full text is further down this page). For
+            anyone under 18, the parent or guardian types their own full name.
+          </p>
+
+          {f.members.length === 0 && (
+            <p className="text-sm text-[var(--fiori-text-subtle)] mb-4">
+              {hasPartnerCategory
+                ? 'Your category includes a partner. Add your partner below.'
+                : 'No one added yet. Use the button below to add a partner, student or child.'}
+            </p>
+          )}
+
+          <div className="grid gap-4 mb-4">
+            {f.members.map((m, i) => {
+              const hh = byKey.get(m.relationship);
+              const isMinor = !!hh?.is_minor;
+              const cost = relCost(m.relationship);
+              const partnerTaken = f.members.some((x) => x.uid !== m.uid && x.relationship === 'partner');
+              return (
+                <div
+                  key={m.uid}
+                  className="rounded-sm border p-4 grid gap-3"
+                  style={{ borderColor: 'var(--fiori-border)', background: '#fff' }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-xs font-semibold">Member {i + 1}</div>
+                    <button
+                      type="button"
+                      className="fiori-btn fiori-btn-ghost"
+                      style={{ color: 'var(--fiori-negative)' }}
+                      onClick={() => removeMember(m.uid)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="fiori-label">Relationship *</label>
+                      <select
+                        className="fiori-input"
+                        value={m.relationship}
+                        onChange={(e) => updateMember(m.uid, { relationship: e.target.value })}
+                      >
+                        <option value={PARTNER_RELATIONSHIP} disabled={!hasPartnerCategory || partnerTaken}>
+                          Partner (included in your category)
+                        </option>
+                        {householdChoices.map((r) => (
+                          <option key={r.id} value={r.category_key}>
+                            {r.label} (
+                            {earlyBird
+                              ? `${formatRand(Number(r.price))}, now ${formatRand(discountedPrice(Number(r.price), earlyBird.discount_pct))}`
+                              : formatRand(Number(r.price))}
+                            )
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="fiori-label">Cost</label>
+                      <div className="fiori-input" style={{ background: 'var(--fiori-bg)' }}>
+                        {cost === null ? 'Included' : priceTag(cost)}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="fiori-label">Name and surname *</label>
+                      <input className="fiori-input" value={m.name} onChange={(e) => updateMember(m.uid, { name: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="fiori-label">ID no. *</label>
+                      <input className="fiori-input" value={m.id_no} onChange={(e) => updateMember(m.uid, { id_no: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="fiori-label">Email</label>
+                      <input className="fiori-input" value={m.email} onChange={(e) => updateMember(m.uid, { email: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="fiori-label">Cellphone no.</label>
+                      <input className="fiori-input" value={m.cell} onChange={(e) => updateMember(m.uid, { cell: e.target.value })} />
+                    </div>
+                  </div>
+
+                  <div className="border-t pt-3" style={{ borderColor: 'var(--fiori-border)' }}>
+                    <label className="flex items-start gap-2 text-sm cursor-pointer mb-3">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={m.waiver_accepted}
+                        onChange={(e) => updateMember(m.uid, { waiver_accepted: e.target.checked })}
+                      />
+                      <span>
+                        {isMinor
+                          ? 'I am the parent, guardian or curator. I have read the waiver and indemnity and accept it on behalf of this person.'
+                          : 'I have read the waiver and indemnity and accept it.'}
+                      </span>
+                    </label>
+                    <div className="max-w-sm">
+                      <label className="fiori-label">
+                        {isMinor ? 'Parent or guardian full name to sign *' : 'Type full name to sign *'}
+                      </label>
+                      <input
+                        className="fiori-input"
+                        value={m.waiver_name}
+                        onChange={(e) => updateMember(m.uid, { waiver_name: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <button type="button" className="fiori-btn fiori-btn-ghost" onClick={addMember}>
+              + Add member
+            </button>
+            <span className="text-xs text-[var(--fiori-text-subtle)]">
+              {f.members.length} added (up to {MAX_MEMBERS})
+            </span>
+          </div>
+        </div>
 
         <div className="fiori-panel rounded-sm p-6 mb-6">
           <h2 className="text-sm font-semibold mb-4">Sections you are interested in</h2>
@@ -717,127 +842,6 @@ export default function MembershipApplyPage() {
           <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
             The date and time you submit this form are recorded as your signature date.
           </p>
-        </div>
-
-        <div className="fiori-panel rounded-sm p-6 mb-6">
-          <h2 className="text-sm font-semibold mb-1">Partner and junior members</h2>
-          <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
-            Add each person who is joining with you. Each person accepts the same waiver and indemnity above. For
-            anyone under 18, the parent or guardian types their own full name.
-          </p>
-
-          {f.members.length === 0 && (
-            <p className="text-sm text-[var(--fiori-text-subtle)] mb-4">
-              {hasPartnerCategory
-                ? 'Your category includes a partner. Add your partner below.'
-                : 'No one added yet. Use the button below to add a partner, student or child.'}
-            </p>
-          )}
-
-          <div className="grid gap-4 mb-4">
-            {f.members.map((m, i) => {
-              const hh = byKey.get(m.relationship);
-              const isMinor = !!hh?.is_minor;
-              const cost = relCost(m.relationship);
-              const partnerTaken = f.members.some((x) => x.uid !== m.uid && x.relationship === 'partner');
-              return (
-                <div
-                  key={m.uid}
-                  className="rounded-sm border p-4 grid gap-3"
-                  style={{ borderColor: 'var(--fiori-border)', background: '#fff' }}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="text-xs font-semibold">Member {i + 1}</div>
-                    <button
-                      type="button"
-                      className="fiori-btn fiori-btn-ghost"
-                      style={{ color: 'var(--fiori-negative)' }}
-                      onClick={() => removeMember(m.uid)}
-                    >
-                      Remove
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="fiori-label">Relationship *</label>
-                      <select
-                        className="fiori-input"
-                        value={m.relationship}
-                        onChange={(e) => updateMember(m.uid, { relationship: e.target.value })}
-                      >
-                        <option value={PARTNER_RELATIONSHIP} disabled={!hasPartnerCategory || partnerTaken}>
-                          Partner (included in your category)
-                        </option>
-                        {householdChoices.map((r) => (
-                          <option key={r.id} value={r.category_key}>
-                            {r.label} ({formatRand(Number(r.price))})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="fiori-label">Cost</label>
-                      <div className="fiori-input" style={{ background: 'var(--fiori-bg)' }}>
-                        {cost === null ? 'Included' : formatRand(cost)}
-                      </div>
-                    </div>
-                    <div>
-                      <label className="fiori-label">Name and surname *</label>
-                      <input className="fiori-input" value={m.name} onChange={(e) => updateMember(m.uid, { name: e.target.value })} />
-                    </div>
-                    <div>
-                      <label className="fiori-label">ID no. *</label>
-                      <input className="fiori-input" value={m.id_no} onChange={(e) => updateMember(m.uid, { id_no: e.target.value })} />
-                    </div>
-                    <div>
-                      <label className="fiori-label">Email</label>
-                      <input className="fiori-input" value={m.email} onChange={(e) => updateMember(m.uid, { email: e.target.value })} />
-                    </div>
-                    <div>
-                      <label className="fiori-label">Cellphone no.</label>
-                      <input className="fiori-input" value={m.cell} onChange={(e) => updateMember(m.uid, { cell: e.target.value })} />
-                    </div>
-                  </div>
-
-                  <div className="border-t pt-3" style={{ borderColor: 'var(--fiori-border)' }}>
-                    <label className="flex items-start gap-2 text-sm cursor-pointer mb-3">
-                      <input
-                        type="checkbox"
-                        className="mt-1"
-                        checked={m.waiver_accepted}
-                        onChange={(e) => updateMember(m.uid, { waiver_accepted: e.target.checked })}
-                      />
-                      <span>
-                        {isMinor
-                          ? 'I am the parent, guardian or curator. I have read the waiver and indemnity and accept it on behalf of this person.'
-                          : 'I have read the waiver and indemnity and accept it.'}
-                      </span>
-                    </label>
-                    <div className="max-w-sm">
-                      <label className="fiori-label">
-                        {isMinor ? 'Parent or guardian full name to sign *' : 'Type full name to sign *'}
-                      </label>
-                      <input
-                        className="fiori-input"
-                        value={m.waiver_name}
-                        onChange={(e) => updateMember(m.uid, { waiver_name: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <button type="button" className="fiori-btn fiori-btn-ghost" onClick={addMember}>
-              + Add member
-            </button>
-            <span className="text-xs text-[var(--fiori-text-subtle)]">
-              {f.members.length} added (up to {MAX_MEMBERS})
-            </span>
-          </div>
         </div>
 
         <div className="fiori-panel rounded-sm p-6 mb-6">

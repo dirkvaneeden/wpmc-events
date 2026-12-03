@@ -134,20 +134,24 @@ export async function POST(req: NextRequest) {
       labelParts.push(String(extra.label));
     }
 
-    // Early bird: a percentage off the main category only, decided by the date of submission (South African time)
+    // Early bird: a percentage off all prices, decided by the date of submission (South African time)
     const { data: ebRows } = await db
       .from('membership_early_bird')
       .select('label, start_date, end_date, discount_pct, active')
       .eq('year', year)
       .eq('active', true);
     const earlyBird = currentEarlyBird((ebRows ?? []).map((r) => ({ ...r, discount_pct: Number(r.discount_pct) })));
-    const discount = earlyBird ? Math.min(earlyBirdAmount(mainPrice, earlyBird.discount_pct), mainPrice) : 0;
+    // The percentage applies to every price: main category, extras, partner and junior members, and lounge
+    const eb = (price: number) => (earlyBird ? earlyBirdAmount(price, earlyBird.discount_pct) : 0);
+    let discount = eb(mainPrice);
+    for (const key of addonKeys) discount += eb(Number(byKey.get(String(key))?.price ?? 0));
 
     let lounge: { id: string; label: string; price: number } | null = null;
     if (p.lounge_key) {
       const row = byKey.get(p.lounge_key);
       if (!row || row.kind !== 'lounge') return fail('The selected lounge option is not available.');
       lounge = { id: row.id as string, label: String(row.label), price: Number(row.price) };
+      discount += eb(lounge.price);
     }
 
     // ----- Partner and junior members -----
@@ -181,6 +185,7 @@ export async function POST(req: NextRequest) {
         roleLabel = String(hh.label);
       }
       membersTotal += cost;
+      discount += eb(cost);
 
       members.push({
         relationship: String(m.relationship),
@@ -205,6 +210,7 @@ export async function POST(req: NextRequest) {
       return fail('Enter your partner details for the category you selected.');
     }
 
+    discount = Math.round(discount * 100) / 100;
     const total = Math.round((membershipTotal - discount + membersTotal + (lounge?.price ?? 0)) * 100) / 100;
 
     const sections = (Array.isArray(p.sections) ? p.sections : []).filter((s) =>

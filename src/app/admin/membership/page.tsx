@@ -597,7 +597,7 @@ export default function AdminMembershipPricesPage() {
                 <span className="text-xs text-[var(--fiori-text-subtle)]"> (under 18, parent signs)</span>
               )}
               {p.note && <div className="text-xs text-[var(--fiori-text-subtle)]">{p.note}</div>}
-              {p.kind === 'main' && highlightEB && (
+              {highlightEB && (
                 <div className="text-xs" style={{ color: 'var(--fiori-positive)' }}>
                   {highlightEB.label} price {formatRand(discountedPrice(Number(p.price), highlightEB.discount_pct))}
                   {earlyBirdStatus(highlightEB) === 'active'
@@ -1035,7 +1035,7 @@ export default function AdminMembershipPricesPage() {
           </button>
         </div>
         <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
-          A percentage taken off the main membership category (not students, extras or lounge) for applications
+          A percentage taken off every price (membership categories, partner and junior members, extras and lounge) for applications
           submitted between the start and end dates, inclusive, in South African time. The application form then shows
           the discounted prices.
         </p>
