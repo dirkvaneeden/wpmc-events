@@ -41,30 +41,11 @@ export function closedPeriodMessage(draftYear: number, openYear: number | null):
     : CLOSED_MESSAGE;
 }
 
-export function docProblem(file: File, what: string): string | null {
-  if (file.size > MAX_POP_BYTES) return `The ${what} must be smaller than 4 MB.`;
-  const okType = file.type === 'application/pdf' || file.type.startsWith('image/');
-  if (!okType) return `The ${what} must be a PDF or an image.`;
-  return null;
-}
-
 export function popProblem(file: File): string | null {
-  return docProblem(file, 'proof of payment');
-}
-
-// Uploads a document to the private bucket under the given folder and returns its storage path.
-export async function uploadDoc(
-  db: SupabaseClient,
-  file: File,
-  folder: string
-): Promise<{ path: string } | { error: string }> {
-  const ext = (file.name.split('.').pop() ?? 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'bin';
-  const path = `${folder}/${crypto.randomUUID()}.${ext}`;
-  const { error } = await db.storage
-    .from(MEMBERSHIP_BUCKET)
-    .upload(path, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: false });
-  if (error) return { error: `The file could not be uploaded: ${error.message}` };
-  return { path };
+  if (file.size > MAX_POP_BYTES) return 'The proof of payment must be smaller than 4 MB.';
+  const okType = file.type === 'application/pdf' || file.type.startsWith('image/');
+  if (!okType) return 'The proof of payment must be a PDF or an image.';
+  return null;
 }
 
 // Uploads a proof of payment to the private bucket and returns its storage path.
@@ -72,7 +53,13 @@ export async function uploadPop(
   db: SupabaseClient,
   file: File
 ): Promise<{ path: string } | { error: string }> {
-  return uploadDoc(db, file, 'pop');
+  const ext = (file.name.split('.').pop() ?? 'bin').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'bin';
+  const path = `pop/${crypto.randomUUID()}.${ext}`;
+  const { error } = await db.storage
+    .from(MEMBERSHIP_BUCKET)
+    .upload(path, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: false });
+  if (error) return { error: `The proof of payment could not be uploaded: ${error.message}` };
+  return { path };
 }
 
 export async function removePop(db: SupabaseClient, path: string | null | undefined) {

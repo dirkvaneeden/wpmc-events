@@ -11,6 +11,5 @@ export const adminNavItems: AdminNavItem[] = [
   { href: '/admin/entry-lists', label: 'Entry Lists' },
   { href: '/admin/membership', label: 'Membership Prices', exact: true },
   { href: '/admin/membership/applications', label: 'Membership Applications' },
-  { href: '/admin/membership/waiver', label: 'Waiver Wording' },
   { href: '/admin/users', label: 'Admin Users' },
 ];

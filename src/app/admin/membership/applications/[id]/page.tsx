@@ -6,18 +6,8 @@ import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { ApplicationRow, MEMBERSHIP_BUCKET, appRef, statusMeta } from '@/lib/membershipApplications';
 import { formatDateTime, formatRand } from '@/lib/membershipPricing';
-import { WaiverVersion } from '@/lib/types';
 
 type Msg = { type: 'positive' | 'negative'; text: string } | null;
-type LogRow = { id: string; action: string; actor: string | null; detail: string | null; created_at: string };
-
-const logLabel: Record<string, string> = {
-  viewed: 'Viewed',
-  downloaded: 'Downloaded',
-  checked: 'Marked as checked',
-  unchecked: 'Check removed',
-  uploaded_by_admin: 'Uploaded by admin',
-};
 
 function Info({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -38,8 +28,6 @@ export default function AdminMembershipApplicationPage() {
   const [message, setMessage] = useState<Msg>(null);
   const [memberNo, setMemberNo] = useState('');
   const [notes, setNotes] = useState('');
-  const [waiverInfo, setWaiverInfo] = useState<WaiverVersion | null>(null);
-  const [accessLog, setAccessLog] = useState<LogRow[]>([]);
 
   useEffect(() => {
     load();
@@ -58,113 +46,12 @@ export default function AdminMembershipApplicationPage() {
     setNotes(row.admin_notes ?? '');
     setLoading(false);
 
-    if (row.waiver_version_id) {
-      const { data: wv } = await supabase
-        .from('membership_waiver_versions')
-        .select('id, version, title, notice, paragraphs, minor_text, content_hash, is_active, published_at, published_by')
-        .eq('id', row.waiver_version_id)
-        .maybeSingle();
-      setWaiverInfo((wv as WaiverVersion | null) ?? null);
-    } else {
-      setWaiverInfo(null);
-    }
-    await loadLog();
-
     // Offer the next number once payment is confirmed
     if (row.status === 'payment_confirmed') {
       const { data: proposed, error: pErr } = await supabase.rpc('propose_member_no', { p_year: row.year });
       if (pErr) setMessage({ type: 'negative', text: `Couldn't propose a member number: ${pErr.message}` });
       else setMemberNo((prev) => prev || String(proposed));
     }
-  }
-
-  async function loadLog() {
-    const { data } = await supabase
-      .from('membership_signed_copy_log')
-      .select('id, action, actor, detail, created_at')
-      .eq('application_id', id)
-      .order('created_at', { ascending: false })
-      .limit(15);
-    setAccessLog((data ?? []) as LogRow[]);
-  }
-
-  async function openSigned(path: string, name: string, download: boolean) {
-    const { data, error } = await supabase.storage
-      .from(MEMBERSHIP_BUCKET)
-      .createSignedUrl(path, 300, download ? { download: name } : undefined);
-    if (error || !data) {
-      setMessage({ type: 'negative', text: `Couldn't open the signed copy: ${error?.message ?? 'not found'}` });
-      return;
-    }
-    // The access is recorded first, so there is always a trace of who looked at a signed waiver
-    await supabase
-      .from('membership_signed_copy_log')
-      .insert({ application_id: id, action: download ? 'downloaded' : 'viewed', actor: await adminEmail(), detail: name });
-    window.open(data.signedUrl, '_blank', 'noopener');
-    loadLog();
-  }
-
-  async function setChecked(checked: boolean) {
-    if (!app) return;
-    setBusy(true);
-    setMessage(null);
-    const { error } = await supabase.rpc('set_signed_copy_checked', { p_app_id: app.id, p_checked: checked });
-    setBusy(false);
-    if (error) {
-      setMessage({ type: 'negative', text: `Couldn't update the signature check: ${error.message}` });
-      return;
-    }
-    setMessage({ type: 'positive', text: checked ? 'Signed waiver marked as checked.' : 'Signature check removed.' });
-    load();
-  }
-
-  async function uploadSignedForApplicant(file: File | undefined) {
-    if (!app || !file) return;
-    setBusy(true);
-    setMessage(null);
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session) throw new Error('Your session expired. Please log in again.');
-      const fd = new FormData();
-      fd.append('applicationId', app.id);
-      fd.append('file', file);
-      const res = await fetch('/api/admin/membership-signed-copy', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}` },
-        body: fd,
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? 'The file could not be uploaded.');
-      setMessage({ type: 'positive', text: 'Signed copy added. Check it and tick "signature checked" before approving.' });
-      load();
-    } catch (err) {
-      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
-    }
-    setBusy(false);
-  }
-
-  async function removeSignedCopy(path: string, name: string) {
-    if (!app) return;
-    if (!window.confirm(`Remove "${name}"? This deletes the stored file.`)) return;
-    setBusy(true);
-    const next = (app.signed_copies ?? []).filter((c) => c.path !== path);
-    const { error } = await supabase
-      .from('membership_applications')
-      .update({ signed_copies: next, signed_copy_checked_at: null, signed_copy_checked_by: null })
-      .eq('id', app.id);
-    if (error) {
-      setBusy(false);
-      setMessage({ type: 'negative', text: `Couldn't remove the file: ${error.message}` });
-      return;
-    }
-    await supabase.storage.from(MEMBERSHIP_BUCKET).remove([path]);
-    await supabase
-      .from('membership_signed_copy_log')
-      .insert({ application_id: app.id, action: 'removed', actor: await adminEmail(), detail: name });
-    setBusy(false);
-    load();
   }
 
   async function adminEmail(): Promise<string> {
@@ -339,8 +226,6 @@ export default function AdminMembershipApplicationPage() {
   }
 
   const meta = statusMeta[app.status];
-  // Applications that use the signed waiver form cannot be approved until an admin has checked the signature
-  const waiverBlocksApproval = !!app.waiver_version_id && !app.signed_copy_checked_at;
 
   return (
     <div className="max-w-5xl mx-auto px-6 py-8">
@@ -393,105 +278,6 @@ export default function AdminMembershipApplicationPage() {
         </div>
       )}
 
-      {/* Signed waiver */}
-      <div className="fiori-panel rounded-sm p-6 mb-6">
-        <h2 className="text-sm font-semibold mb-4">Signed waiver</h2>
-        {!app.waiver_version_id && (app.signed_copies ?? []).length === 0 ? (
-          <p className="text-sm text-[var(--fiori-text-subtle)] mb-4">
-            This application was received before signed waiver forms were introduced. The applicant accepted the waiver by ticking the box
-            and typing their name{app.waiver_name ? ` (${app.waiver_name})` : ''}. You can attach a signed copy below if you have one.
-          </p>
-        ) : (
-          <div className="grid grid-cols-3 gap-4 mb-4">
-            <Info label="Wording signed">
-              {waiverInfo ? `Version ${waiverInfo.version}` : ''}
-              {waiverInfo && (
-                <div className="text-xs text-[var(--fiori-text-subtle)]">
-                  Fingerprint {waiverInfo.content_hash.slice(0, 16)}…
-                  <br />
-                  Published {formatDateTime(waiverInfo.published_at)}
-                </div>
-              )}
-            </Info>
-            <Info label="Signed copy">
-              {(app.signed_copies ?? []).length === 0 ? (
-                'None uploaded'
-              ) : (
-                <ul className="grid gap-1">
-                  {(app.signed_copies ?? []).map((c) => (
-                    <li key={c.path} className="flex flex-wrap items-center gap-2">
-                      <span>{c.name}</span>
-                      <button type="button" className="text-xs underline" onClick={() => openSigned(c.path, c.name, false)}>
-                        View
-                      </button>
-                      <button type="button" className="text-xs underline" onClick={() => openSigned(c.path, c.name, true)}>
-                        Download
-                      </button>
-                      <button
-                        type="button"
-                        className="text-xs underline"
-                        style={{ color: 'var(--fiori-negative)' }}
-                        disabled={busy}
-                        onClick={() => removeSignedCopy(c.path, c.name)}
-                      >
-                        Remove
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Info>
-            <Info label="Signature checked">
-              {app.signed_copy_checked_at ? `${formatDateTime(app.signed_copy_checked_at)} by ${app.signed_copy_checked_by ?? ''}` : 'Not checked yet'}
-            </Info>
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2 items-center">
-          {(app.signed_copies ?? []).length > 0 &&
-            (app.signed_copy_checked_at ? (
-              <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => setChecked(false)}>
-                Undo signature check
-              </button>
-            ) : (
-              <button className="fiori-btn fiori-btn-emphasized" disabled={busy} onClick={() => setChecked(true)}>
-                Signature checked
-              </button>
-            ))}
-          <label className="fiori-btn fiori-btn-ghost inline-flex items-center cursor-pointer">
-            Upload a signed copy for the applicant
-            <input
-              type="file"
-              accept="application/pdf,image/*"
-              className="hidden"
-              disabled={busy}
-              onChange={(e) => {
-                void uploadSignedForApplicant(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </label>
-        </div>
-        <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
-          Open the signed copy and confirm that every person listed has signed, and that the form is readable, before ticking
-          &quot;Signature checked&quot;. Approval needs this tick.
-        </p>
-
-        {accessLog.length > 0 && (
-          <details className="mt-4">
-            <summary className="text-xs cursor-pointer text-[var(--fiori-text-subtle)]">Who has handled the signed copy</summary>
-            <ul className="text-xs mt-2 grid gap-1">
-              {accessLog.map((l) => (
-                <li key={l.id}>
-                  {formatDateTime(l.created_at)}: {logLabel[l.action] ?? l.action} by {l.actor ?? 'unknown'}
-                  {l.detail ? ` (${l.detail})` : ''}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
-
       {/* Actions */}
       <div className="fiori-panel rounded-sm p-6 mb-6">
         <h2 className="text-sm font-semibold mb-4">Payment and approval</h2>
@@ -539,13 +325,8 @@ export default function AdminMembershipApplicationPage() {
                 Proposed from the last number used. You can overwrite it.
               </div>
             </div>
-            {waiverBlocksApproval && (
-              <p className="text-sm mb-3" style={{ color: 'var(--fiori-negative)' }}>
-                Check the signed waiver above before approving.
-              </p>
-            )}
             <div className="flex flex-wrap gap-2">
-              <button className="fiori-btn fiori-btn-emphasized" disabled={busy || waiverBlocksApproval} onClick={approve}>
+              <button className="fiori-btn fiori-btn-emphasized" disabled={busy} onClick={approve}>
                 {busy ? 'Approving…' : 'Approve and email member'}
               </button>
               <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={undoPayment}>

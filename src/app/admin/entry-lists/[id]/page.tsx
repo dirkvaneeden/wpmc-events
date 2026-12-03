@@ -4,7 +4,7 @@ import { Fragment, useEffect, useMemo, useState, ReactNode } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
-import { RaceEvent, SignedCopy } from '@/lib/types';
+import { RaceEvent } from '@/lib/types';
 import { getSignedDocumentUrl, uploadEntryDocument } from '@/lib/storage';
 import { getPaymentState, paymentStateMeta, PaymentStateKey } from '@/lib/paymentState';
 import { formatEventDates } from '@/lib/eventDates';
@@ -29,10 +29,6 @@ interface EntryRow {
   created_at: string;
   msa_license_url: string | null;
   pop_url_driver: string | null;
-  waiver_version_id: string | null;
-  signed_copies: SignedCopy[] | null;
-  signed_copy_checked_at: string | null;
-  signed_copy_checked_by: string | null;
   drivers: {
     full_name: string;
     email: string;
@@ -57,16 +53,6 @@ interface EntryRow {
   entryFee: { description: string | null; fee: number | null } | null;
   payments: PaymentRow[];
 }
-
-type WaiverLogRow = { id: string; action: string; actor: string | null; detail: string | null; created_at: string };
-const waiverLogLabel: Record<string, string> = {
-  viewed: 'Viewed',
-  downloaded: 'Downloaded',
-  checked: 'Marked as checked',
-  unchecked: 'Check removed',
-  uploaded_by_admin: 'Uploaded by admin',
-  removed: 'Removed',
-};
 
 const money = (n: number) => `R${n.toFixed(2)}`;
 
@@ -99,9 +85,6 @@ export default function EventEntryListPage() {
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [requestingId, setRequestingId] = useState<string | null>(null);
-  const [waiverBusy, setWaiverBusy] = useState(false);
-  const [versionNos, setVersionNos] = useState<Record<string, number>>({});
-  const [waiverLog, setWaiverLog] = useState<WaiverLogRow[]>([]);
 
   const [message, setMessage] = useState<{ type: 'positive' | 'negative'; text: string } | null>(null);
   const notify = (type: 'positive' | 'negative', text: string) => setMessage({ type, text });
@@ -129,7 +112,6 @@ export default function EventEntryListPage() {
           `
           id, race_number, sponsor, is_late_entry, fee_amount, gcr_accepted, status, pay_reference,
           created_at, msa_license_url, pop_url_driver,
-          waiver_version_id, signed_copies, signed_copy_checked_at, signed_copy_checked_by,
           drivers(full_name, email, mobile, msa_licence_no, wpmc_member_no, emergency_contact, emergency_tel),
           vehicles(make, model, year, engine_make, capacity, cylinders),
           race_classes(name, no_documents_required),
@@ -149,9 +131,6 @@ export default function EventEntryListPage() {
       return;
     }
     setEvent(eventRes.data);
-
-    const { data: vers } = await supabase.from('membership_waiver_versions').select('id, version');
-    setVersionNos(Object.fromEntries((vers ?? []).map((v) => [v.id as string, v.version as number])));
 
     if (entriesRes.error) {
       notify('negative', `Couldn't load entries: ${entriesRes.error.message}`);
@@ -179,114 +158,78 @@ export default function EventEntryListPage() {
     }
   }
 
-  async function actorEmail(): Promise<string> {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    return session?.user.email ?? 'admin';
-  }
-
-  async function loadWaiverLog(entryId: string) {
-    const { data } = await supabase
-      .from('event_signed_copy_log')
-      .select('id, action, actor, detail, created_at')
-      .eq('entry_id', entryId)
-      .order('created_at', { ascending: false })
-      .limit(15);
-    setWaiverLog((data ?? []) as WaiverLogRow[]);
-  }
-
-  async function openSignedCopy(entry: EntryRow, copy: SignedCopy, download: boolean) {
-    const { data, error } = await supabase.storage
-      .from('entry-documents')
-      .createSignedUrl(copy.path, 300, download ? { download: copy.name } : undefined);
-    if (error || !data) {
-      notify('negative', `Couldn't open the signed copy: ${error?.message ?? 'not found'}`);
-      return;
-    }
-    // The access is recorded first, so there is always a trace of who looked at a signed waiver
-    await supabase
-      .from('event_signed_copy_log')
-      .insert({ entry_id: entry.id, action: download ? 'downloaded' : 'viewed', actor: await actorEmail(), detail: copy.name });
-    window.open(data.signedUrl, '_blank', 'noopener');
-    loadWaiverLog(entry.id);
-  }
-
-  async function setSignatureChecked(entry: EntryRow, checked: boolean) {
-    setWaiverBusy(true);
-    const { error } = await supabase.rpc('set_entry_signed_copy_checked', { p_entry_id: entry.id, p_checked: checked });
-    setWaiverBusy(false);
-    if (error) {
-      notify('negative', `Couldn't update the signature check: ${error.message}`);
-      return;
-    }
-    notify('positive', checked ? 'Signed waiver marked as checked.' : 'Signature check removed.');
-    await load(false);
-    loadWaiverLog(entry.id);
-  }
-
-  async function uploadSignedForDriver(entry: EntryRow, file: File | undefined) {
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      notify('negative', 'The file must be smaller than 4 MB.');
-      return;
-    }
-    if (file.type !== 'application/pdf' && !file.type.startsWith('image/')) {
-      notify('negative', 'The file must be a PDF or an image.');
-      return;
-    }
-    const copies = entry.signed_copies ?? [];
-    if (copies.length >= 5) {
-      notify('negative', 'There are already 5 files. Remove one first.');
-      return;
-    }
-    setWaiverBusy(true);
+  async function downloadEntryPdf(entry: EntryRow) {
     try {
-      let versionId = entry.waiver_version_id;
-      if (!versionId) {
-        const { data: active } = await supabase.from('membership_waiver_versions').select('id').eq('is_active', true).maybeSingle();
-        if (!active) throw new Error('The waiver wording is not available.');
-        versionId = active.id as string;
+      const { buildEntryPdf } = await import('@/lib/entryPdf');
+      const state = getPaymentState(entry.status, entry.pop_url_driver, entry.fee_amount);
+      let logo: Uint8Array | undefined;
+      try {
+        const lr = await fetch('/pdf-logo.png');
+        if (lr.ok) logo = new Uint8Array(await lr.arrayBuffer());
+      } catch {
+        /* the PDF is made without the logo */
       }
-      const path = await uploadEntryDocument(file, 'signed-waivers', entry.id);
-      const next = [...copies, { path, name: file.name.slice(0, 120), uploaded_at: new Date().toISOString() }];
-      const { error } = await supabase
-        .from('event_entries')
-        .update({ signed_copies: next, waiver_version_id: versionId, signed_copy_checked_at: null, signed_copy_checked_by: null })
-        .eq('id', entry.id);
-      if (error) throw error;
-      await supabase
-        .from('event_signed_copy_log')
-        .insert({ entry_id: entry.id, action: 'uploaded_by_admin', actor: await actorEmail(), detail: file.name.slice(0, 120) });
-      notify('positive', 'Signed copy added. Check it and tick "Signature checked" before capturing payment.');
-      await load(false);
-      loadWaiverLog(entry.id);
+      const stamp = (iso: string) =>
+        `${new Intl.DateTimeFormat('en-ZA', {
+          timeZone: 'Africa/Johannesburg',
+          dateStyle: 'long',
+          timeStyle: 'medium',
+        }).format(new Date(iso))} (South African time)`;
+      const bytes = await buildEntryPdf({
+        logo,
+        declaration: {
+          accepted: entry.gcr_accepted,
+          text: "MSA Rules Declaration: I / We have read and understood GCR's 93, 94, 97, 113, 121 and 122 of the MSA Handbook and signify my/our agreement to abide by these Rules by submitting this digital entry form. I accept the GCR rules and declare all details are accurate.",
+          by: entry.drivers?.full_name ?? '',
+          at: stamp(entry.created_at),
+          note: entry.race_classes?.no_documents_required ? 'Declaration not required for this class.' : 'The declaration was not accepted on this entry.',
+        },
+        eventName: event?.name ?? '',
+        eventDates: event ? formatEventDates(event.event_date, event.end_date) : '',
+        reference: entry.pay_reference ?? `#${entry.race_number}`,
+        submitted: stamp(entry.created_at),
+        capturedBy: entry.admin_users ? `${entry.admin_users.full_name} (club admin)` : 'Competitor',
+        driver: {
+          name: entry.drivers?.full_name ?? '',
+          email: entry.drivers?.email ?? '',
+          mobile: entry.drivers?.mobile ?? '',
+          msaLicence: entry.drivers?.msa_licence_no ?? '',
+          emergencyContact: entry.drivers ? `${entry.drivers.emergency_contact} (${entry.drivers.emergency_tel})` : '',
+        },
+        vehicle: {
+          description: entry.vehicles ? `${entry.vehicles.year} ${entry.vehicles.make} ${entry.vehicles.model}` : '',
+          engineMake: entry.vehicles?.engine_make ?? '',
+          capacity: entry.vehicles?.capacity ?? '',
+          cylinders: entry.vehicles ? String(entry.vehicles.cylinders) : '',
+        },
+        entry: {
+          raceNumber: entry.race_number,
+          className: entry.race_classes?.name ?? '',
+          subclass: entry.race_subclasses?.name ?? '',
+          entryType: entry.entry_types?.name ?? '',
+          sponsor: entry.sponsor ?? '',
+          late: entry.is_late_entry,
+          gcrAccepted: entry.gcr_accepted ? 'Yes' : entry.race_classes?.no_documents_required ? 'Not required' : 'No',
+        },
+        payment: {
+          fee: money(entry.fee_amount),
+          fees: entry.entryFee?.description ?? '',
+          paid: money(sumPaid(entry)),
+          status: paymentStateMeta[state].label,
+        },
+      });
+      const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Entry-${entry.race_number}-${(entry.drivers?.full_name ?? 'driver').replace(/[^A-Za-z0-9]+/g, '-')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (err) {
-      notify('negative', `Couldn't add the signed copy: ${err instanceof Error ? err.message : 'unknown error'}`);
+      notify('negative', `Couldn't make the PDF: ${err instanceof Error ? err.message : 'unknown error'}`);
     }
-    setWaiverBusy(false);
-  }
-
-  async function removeSignedCopy(entry: EntryRow, copy: SignedCopy) {
-    if (!confirm(`Remove "${copy.name}"? This deletes the stored file.`)) return;
-    setWaiverBusy(true);
-    const next = (entry.signed_copies ?? []).filter((c) => c.path !== copy.path);
-    const { error } = await supabase
-      .from('event_entries')
-      .update({ signed_copies: next, signed_copy_checked_at: null, signed_copy_checked_by: null })
-      .eq('id', entry.id);
-    if (error) {
-      setWaiverBusy(false);
-      notify('negative', `Couldn't remove the file: ${error.message}`);
-      return;
-    }
-    await supabase.storage.from('entry-documents').remove([copy.path]);
-    await supabase
-      .from('event_signed_copy_log')
-      .insert({ entry_id: entry.id, action: 'removed', actor: await actorEmail(), detail: copy.name });
-    setWaiverBusy(false);
-    await load(false);
-    loadWaiverLog(entry.id);
   }
 
   function toggleExpand(entry: EntryRow) {
@@ -295,7 +238,6 @@ export default function EventEntryListPage() {
       return;
     }
     setExpandedId(entry.id);
-    loadWaiverLog(entry.id);
     setAmountPaid(entry.fee_amount.toString());
     setPaymentReference(entry.pay_reference ?? '');
     setReceiptFile(null);
@@ -332,10 +274,6 @@ export default function EventEntryListPage() {
   }
 
   async function handleCapture(entry: EntryRow) {
-    if (entry.waiver_version_id && !entry.signed_copy_checked_at) {
-      notify('negative', 'Check the signed waiver before capturing payment.');
-      return;
-    }
     const amount = Number(amountPaid);
     if (!amount || amount <= 0) {
       notify('negative', 'Please enter a valid payment amount.');
@@ -691,16 +629,7 @@ export default function EventEntryListPage() {
                           Receipt
                         </button>
                       )}
-                      {entry.waiver_version_id && (
-                        <span
-                          className="text-xs font-semibold"
-                          style={{ color: entry.signed_copy_checked_at ? 'var(--fiori-positive)' : '#e78c07' }}
-                          title={entry.signed_copy_checked_at ? 'Signed waiver checked' : 'Signed waiver not checked yet'}
-                        >
-                          {entry.signed_copy_checked_at ? 'Waiver ✓' : 'Waiver: check'}
-                        </span>
-                      )}
-                      {!entry.msa_license_url && !entry.pop_url_driver && !latestReceipt && !entry.waiver_version_id && (
+                      {!entry.msa_license_url && !entry.pop_url_driver && !latestReceipt && (
                         <span className="text-[var(--fiori-text-subtle)]">
                           {entry.race_classes?.no_documents_required ? 'Not required' : '—'}
                         </span>
@@ -711,7 +640,10 @@ export default function EventEntryListPage() {
                     <span className="fiori-status-dot" style={{ background: meta.color }} />
                     {meta.label}
                   </td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <button className="fiori-btn fiori-btn-ghost mr-2" onClick={() => downloadEntryPdf(entry)}>
+                      PDF
+                    </button>
                     <button className="fiori-btn fiori-btn-ghost" onClick={() => toggleExpand(entry)}>
                       {isOpen ? 'Close' : 'Details'}
                     </button>
@@ -770,94 +702,6 @@ export default function EventEntryListPage() {
                           </Field>
                           <Field label="Submitted">{new Date(entry.created_at).toLocaleString()}</Field>
                         </div>
-                      </div>
-
-                      <div className="pt-4 mb-4" style={{ borderTop: '1px solid var(--fiori-border)' }}>
-                        <div className="text-xs font-semibold uppercase tracking-wide text-[var(--fiori-text-subtle)] mb-2">
-                          Signed waiver
-                        </div>
-                        {!entry.waiver_version_id && (entry.signed_copies ?? []).length === 0 ? (
-                          <p className="text-sm text-[var(--fiori-text-subtle)] mb-3">
-                            No signed waiver form on this entry
-                            {entry.gcr_accepted ? ' (the driver accepted the GCR declaration online)' : ''}. You can attach one below.
-                          </p>
-                        ) : (
-                          <div className="grid grid-cols-3 gap-8 mb-3">
-                            <Field label="Wording signed">
-                              {entry.waiver_version_id ? `Version ${versionNos[entry.waiver_version_id] ?? '?'}` : ''}
-                            </Field>
-                            <Field label="Signed copy">
-                              <ul className="grid gap-1">
-                                {(entry.signed_copies ?? []).map((c) => (
-                                  <li key={c.path} className="flex flex-wrap items-center gap-2">
-                                    <span>{c.name}</span>
-                                    <button className="text-xs underline" onClick={() => openSignedCopy(entry, c, false)}>
-                                      View
-                                    </button>
-                                    <button className="text-xs underline" onClick={() => openSignedCopy(entry, c, true)}>
-                                      Download
-                                    </button>
-                                    <button
-                                      className="text-xs underline"
-                                      style={{ color: 'var(--fiori-negative)' }}
-                                      disabled={waiverBusy}
-                                      onClick={() => removeSignedCopy(entry, c)}
-                                    >
-                                      Remove
-                                    </button>
-                                  </li>
-                                ))}
-                              </ul>
-                            </Field>
-                            <Field label="Signature checked">
-                              {entry.signed_copy_checked_at
-                                ? `${new Date(entry.signed_copy_checked_at).toLocaleString()} by ${entry.signed_copy_checked_by ?? ''}`
-                                : 'Not checked yet'}
-                            </Field>
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-2 items-center">
-                          {(entry.signed_copies ?? []).length > 0 &&
-                            (entry.signed_copy_checked_at ? (
-                              <button className="fiori-btn fiori-btn-ghost" disabled={waiverBusy} onClick={() => setSignatureChecked(entry, false)}>
-                                Undo signature check
-                              </button>
-                            ) : (
-                              <button className="fiori-btn fiori-btn-emphasized" disabled={waiverBusy} onClick={() => setSignatureChecked(entry, true)}>
-                                Signature checked
-                              </button>
-                            ))}
-                          <label className="fiori-btn fiori-btn-ghost inline-flex items-center cursor-pointer">
-                            Upload a signed copy for the driver
-                            <input
-                              type="file"
-                              accept="application/pdf,image/*"
-                              className="hidden"
-                              disabled={waiverBusy}
-                              onChange={(e) => {
-                                void uploadSignedForDriver(entry, e.target.files?.[0]);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-                        </div>
-                        <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
-                          Open the signed copy and confirm the driver has signed and it is readable before ticking &quot;Signature checked&quot;.
-                          Payment cannot be captured until this is ticked.
-                        </p>
-                        {waiverLog.length > 0 && (
-                          <details className="mt-3">
-                            <summary className="text-xs cursor-pointer text-[var(--fiori-text-subtle)]">Who has handled the signed copy</summary>
-                            <ul className="text-xs mt-2 grid gap-1">
-                              {waiverLog.map((l) => (
-                                <li key={l.id}>
-                                  {new Date(l.created_at).toLocaleString()}: {waiverLogLabel[l.action] ?? l.action} by {l.actor ?? 'unknown'}
-                                  {l.detail ? ` (${l.detail})` : ''}
-                                </li>
-                              ))}
-                            </ul>
-                          </details>
-                        )}
                       </div>
 
                       <div className="pt-4" style={{ borderTop: '1px solid var(--fiori-border)' }}>
@@ -937,7 +781,7 @@ export default function EventEntryListPage() {
                             <button
                               className="fiori-btn fiori-btn-emphasized"
                               onClick={() => handleCapture(entry)}
-                              disabled={capturing || (!!entry.waiver_version_id && !entry.signed_copy_checked_at)}
+                              disabled={capturing}
                             >
                               {capturing ? 'Saving…' : 'Capture Payment'}
                             </button>
@@ -949,12 +793,6 @@ export default function EventEntryListPage() {
                               {requestingId === entry.id ? 'Sending…' : 'Request Payment'}
                             </button>
                           </div>
-                        )}
-
-                        {entry.status !== 'PAID' && entry.fee_amount > 0 && !!entry.waiver_version_id && !entry.signed_copy_checked_at && (
-                          <p className="text-xs mt-2" style={{ color: 'var(--fiori-negative)' }}>
-                            Check the signed waiver above before capturing payment.
-                          </p>
                         )}
 
                         {entry.status !== 'PAID' &&

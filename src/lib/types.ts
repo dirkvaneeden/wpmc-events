@@ -91,10 +91,6 @@ export interface EventEntry {
   created_at: string;
   pay_reference: string | null;
   entry_fee_id: number | null;
-  waiver_version_id?: string | null;
-  signed_copies?: SignedCopy[] | null;
-  signed_copy_checked_at?: string | null;
-  signed_copy_checked_by?: string | null;
   entry_type_id: number | null;
 }
 
@@ -124,10 +120,6 @@ export interface EventEntry {
   created_at: string;
   pay_reference: string | null;
   entry_fee_id: number | null;
-  waiver_version_id?: string | null;
-  signed_copies?: SignedCopy[] | null;
-  signed_copy_checked_at?: string | null;
-  signed_copy_checked_by?: string | null;
   msa_license_url: string | null;   // add this line
 }
 
@@ -224,22 +216,4 @@ export type MembershipApplication = {
   payment_confirmed_at: string | null;
   approved_at: string | null;
   created_at: string;
-};
-export type WaiverVersion = {
-  id: string;
-  version: number;
-  title: string;
-  notice: string; // optional prominent notice shown above the wording
-  paragraphs: string[];
-  minor_text: string;
-  content_hash: string;
-  is_active: boolean;
-  published_at: string;
-  published_by: string | null;
-};
-
-export type SignedCopy = {
-  path: string;
-  name: string;
-  uploaded_at: string;
 };

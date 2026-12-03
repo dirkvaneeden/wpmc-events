@@ -6,7 +6,6 @@ import {
   MAX_MEMBERS,
   PARTNER_RELATIONSHIP,
   SECTIONS,
-  signersKey,
 } from '@/lib/membershipForm';
 import { currentEarlyBird, earlyBirdAmount, formatRand } from '@/lib/membershipPricing';
 import {
@@ -21,7 +20,6 @@ import {
   serviceClient,
   uploadPop,
 } from '@/lib/membershipServer';
-import { getActiveWaiver } from '@/lib/waiverServer';
 
 export const runtime = 'nodejs';
 
@@ -55,18 +53,11 @@ export async function POST(req: NextRequest) {
     // ----- Draft being submitted (optional) -----
     const tokenIn = form.get('token');
     const token = typeof tokenIn === 'string' && UUID_RE.test(tokenIn) ? tokenIn : null;
-    let draft: {
-      id: string;
-      year: number;
-      pop_url: string | null;
-      draft_expires_at: string | null;
-      waiver_version_id: string | null;
-      signed_copies: unknown;
-    } | null = null;
+    let draft: { id: string; year: number; pop_url: string | null; draft_expires_at: string | null } | null = null;
     if (token) {
       const { data } = await db
         .from('membership_applications')
-        .select('id, year, status, pop_url, draft_expires_at, waiver_version_id, signed_copies')
+        .select('id, year, status, pop_url, draft_expires_at')
         .eq('resume_token', token)
         .maybeSingle();
       if (!data || data.status !== 'draft') {
@@ -101,20 +92,6 @@ export async function POST(req: NextRequest) {
       return fail('Enter the parent or guardian name for a minor.');
     }
     if (!p.main_category) return fail('Choose your membership category.');
-
-    // ----- Signed waiver form: the scans must have been uploaded under the wording that is in force now -----
-    const activeWaiver = await getActiveWaiver(db);
-    if (!activeWaiver) return fail('The waiver wording is not available right now. Please try again shortly.', 500);
-    const signedList = Array.isArray(draft?.signed_copies) ? (draft!.signed_copies as unknown[]) : [];
-    if (!draft || signedList.length === 0) {
-      return fail('Download the waiver form, sign it, and upload the signed copy before you submit.');
-    }
-    if (draft.waiver_version_id !== activeWaiver.id) {
-      return fail('The waiver wording was updated. Please download the new waiver form, sign it, and upload it again.', 409);
-    }
-    if (p.waiver_form_key !== signersKey(p)) {
-      return fail('The people on your application changed after you downloaded the waiver form. Download it again, have everyone sign, and upload the new copy.', 409);
-    }
 
     // ----- Proof of payment is mandatory -----
     const pop = form.get('pop');
@@ -305,7 +282,6 @@ export async function POST(req: NextRequest) {
       consent_email: !!p.consent_email,
       consent_mobile: !!p.consent_mobile,
       consent_newsletter: !!p.consent_newsletter,
-      waiver_version_id: activeWaiver.id,
       waiver_accepted: true,
       waiver_name: t(p.waiver_name, 150),
       waiver_accepted_at: nowIso,
