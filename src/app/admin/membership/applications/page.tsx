@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { ApplicationRow, ApplicationStatus, appRef, statusMeta } from '@/lib/membershipApplications';
 import { formatDate, formatRand } from '@/lib/membershipPricing';
 import { downloadApplicationsXlsx } from '@/lib/membershipExport';
+import { downloadMembershipPdf } from '@/lib/membershipPdf';
 
 type Filter = 'ACTION' | 'ALL' | ApplicationStatus;
 
@@ -204,7 +205,17 @@ export default function AdminMembershipApplicationsPage() {
                 )}
               </td>
               <td style={{ whiteSpace: 'nowrap' }}>{r.member_no ?? ''}</td>
-              <td style={{ textAlign: 'right' }}>
+              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                <button
+                  className="fiori-btn fiori-btn-ghost mr-2"
+                  onClick={() =>
+                    downloadMembershipPdf(r).catch((err) =>
+                      setError(`Couldn't make the PDF: ${err instanceof Error ? err.message : 'unknown error'}`)
+                    )
+                  }
+                >
+                  PDF
+                </button>
                 <Link
                   href={`/admin/membership/applications/${r.id}`}
                   className="fiori-btn fiori-btn-ghost inline-flex items-center"

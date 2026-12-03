@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { ApplicationRow, MEMBERSHIP_BUCKET, appRef, statusMeta } from '@/lib/membershipApplications';
 import { formatDateTime, formatRand } from '@/lib/membershipPricing';
+import { downloadMembershipPdf } from '@/lib/membershipPdf';
 
 type Msg = { type: 'positive' | 'negative'; text: string } | null;
 
@@ -239,10 +240,22 @@ export default function AdminMembershipApplicationPage() {
         <h1 className="text-2xl font-semibold">
           {`${app.first_name} ${app.surname}`.trim() || app.email}
         </h1>
-        <span className="text-sm whitespace-nowrap">
-          <span className="fiori-status-dot" style={{ background: meta.color }} />
-          {meta.label}
-        </span>
+        <div className="flex items-center gap-4">
+          <button
+            className="fiori-btn fiori-btn-ghost"
+            onClick={() =>
+              downloadMembershipPdf(app).catch((err) =>
+                setMessage({ type: 'negative', text: `Couldn't make the PDF: ${err instanceof Error ? err.message : 'unknown error'}` })
+              )
+            }
+          >
+            Download PDF
+          </button>
+          <span className="text-sm whitespace-nowrap">
+            <span className="fiori-status-dot" style={{ background: meta.color }} />
+            {meta.label}
+          </span>
+        </div>
       </div>
       <p className="text-sm text-[var(--fiori-text-subtle)] mb-6">
         {app.application_type === 'renew' ? 'Renewal' : 'New membership'} {app.year}. Received{' '}
