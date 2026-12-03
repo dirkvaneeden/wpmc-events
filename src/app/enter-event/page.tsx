@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { resolveDriverForSession } from '@/lib/driverAuth';
-import { Driver, Vehicle, RaceEvent, RaceClass, RaceSubclass, EntryFee, BankDetails, EntryType } from '@/lib/types';
+import { Driver, Vehicle, RaceEvent, RaceClass, RaceSubclass, EntryFee, BankDetails, EntryType, SignedCopy, WaiverVersion } from '@/lib/types';
+import { MAX_SIGNED_FILES } from '@/lib/membershipForm';
 import { uploadEntryDocument } from '@/lib/storage';
 import FileField from '@/components/FileField';
 import { formatEventDates } from '@/lib/eventDates';
@@ -114,6 +115,11 @@ export default function EnterEventPage() {
   // Step 3: payment and declaration
   const [popFile, setPopFile] = useState<File | null>(null);
   const [gcrAccepted, setGcrAccepted] = useState(false);
+  const [waiver, setWaiver] = useState<WaiverVersion | null>(null);
+  const [signedCopies, setSignedCopies] = useState<SignedCopy[]>([]);
+  const [signedFor, setSignedFor] = useState<{ eventId: string; versionId: string } | null>(null);
+  const [uploadingSigned, setUploadingSigned] = useState(false);
+  const [downloadingForm, setDownloadingForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Step 4: confirmation
@@ -149,6 +155,13 @@ export default function EnterEventPage() {
       return;
     }
     setDriver(driverData);
+    try {
+      const wr = await fetch('/api/membership/waiver');
+      const wj = await wr.json();
+      if (wr.ok && wj.waiver) setWaiver(wj.waiver as WaiverVersion);
+    } catch {
+      /* the declaration panel explains if the wording could not be loaded */
+    }
     setMsaNo(driverData.msa_licence_no ?? '');
     setMemberNo(driverData.wpmc_member_no ?? '');
 
@@ -271,6 +284,11 @@ export default function EnterEventPage() {
   // A free entry has nothing to pay, so no proof of payment is needed
   const popRequired = docsRequired && !isFree;
 
+  // The signed form only counts for the event and wording it was made for
+  const signedOk =
+    !!waiver && !!selectedEvent && signedCopies.length > 0 && signedFor?.eventId === selectedEvent.id && signedFor?.versionId === waiver.id;
+  const signedStale = signedCopies.length > 0 && !signedOk;
+
   const detailsReady = !!eventId && !setupLoading && (entryTypes.length === 0 || !!entryTypeId);
 
   function isNewVehicleValid() {
@@ -376,6 +394,112 @@ export default function EnterEventPage() {
     setStep(3);
   }
 
+  async function accessToken(): Promise<string> {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session) throw new Error('Your session expired. Please log in again.');
+    return session.access_token;
+  }
+
+  async function downloadWaiverForm() {
+    if (!driver || !selectedEvent) return;
+    setDownloadingForm(true);
+    setMessage(null);
+    try {
+      const res = await fetch('/api/membership/waiver-form', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          waiver_version_id: waiver?.id ?? null,
+          year: null,
+          event: {
+            subtitle: `Event: ${selectedEvent.name} (${formatEventDates(selectedEvent.event_date, selectedEvent.end_date)})`,
+            intro: 'Event entry. Please read, sign where indicated, then scan or photograph every page and upload it on the entry form.',
+            includeMinorText: true,
+          },
+          signers: [
+            { name: driver.full_name, id_no: msaNo || driver.msa_licence_no || '', id_label: 'MSA licence no.', label: 'Driver', minor: false },
+            {
+              name: '',
+              id_no: '',
+              label: 'Parent / guardian (only if the driver is under 18)',
+              minor: false,
+            },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setMessage({ type: 'negative', text: j.error ?? 'The waiver form could not be made.' });
+      } else {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `WPMC-event-waiver-${driver.full_name.trim().replace(/[^A-Za-z0-9]+/g, '-') || 'driver'}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+    }
+    setDownloadingForm(false);
+  }
+
+  async function uploadSigned(files: FileList | null) {
+    if (!files || files.length === 0 || !waiver || !selectedEvent) return;
+    const list = Array.from(files);
+    const keep = signedOk ? signedCopies : [];
+    if (keep.length + list.length > MAX_SIGNED_FILES) {
+      setMessage({ type: 'negative', text: `You can upload up to ${MAX_SIGNED_FILES} files.` });
+      return;
+    }
+    if (list.some((f) => f.size > 4 * 1024 * 1024)) {
+      setMessage({ type: 'negative', text: 'Each file must be smaller than 4 MB. Scan at a lower resolution or send each page as its own file.' });
+      return;
+    }
+    setUploadingSigned(true);
+    setMessage(null);
+    try {
+      const token = await accessToken();
+      // A signed copy for another event or older wording is dropped, so only matching pages are kept
+      const next: SignedCopy[] = [...keep];
+      for (const file of list) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('waiver_version_id', waiver.id);
+        const res = await fetch('/api/event-waiver', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? 'The file could not be uploaded.');
+        next.push(json.copy as SignedCopy);
+      }
+      setSignedCopies(next);
+      setSignedFor({ eventId: selectedEvent.id, versionId: waiver.id });
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+    }
+    setUploadingSigned(false);
+  }
+
+  async function removeSigned(path: string) {
+    setUploadingSigned(true);
+    try {
+      const token = await accessToken();
+      const fd = new FormData();
+      fd.append('remove', path);
+      const res = await fetch('/api/event-waiver', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? 'The file could not be removed.');
+      setSignedCopies((prev) => prev.filter((c) => c.path !== path));
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+    }
+    setUploadingSigned(false);
+  }
+
   async function handleSubmit() {
     if (!driver || !selectedEvent || !selectedClass) return;
     if (paymentRequired && !selectedFee) return;
@@ -383,6 +507,30 @@ export default function EnterEventPage() {
     if (docsRequired && !gcrAccepted) {
       setMessage({ type: 'negative', text: 'You must accept the GCR rules to submit your entry.' });
       return;
+    }
+    if (docsRequired) {
+      // Make sure the wording has not been updated since the signed copy was uploaded
+      let activeId = waiver?.id ?? null;
+      try {
+        const wr = await fetch('/api/membership/waiver');
+        const wj = await wr.json();
+        if (wr.ok && wj.waiver) {
+          activeId = (wj.waiver as WaiverVersion).id;
+          setWaiver(wj.waiver as WaiverVersion);
+        }
+      } catch {
+        /* fall back to the wording already loaded */
+      }
+      if (!waiver || activeId !== waiver.id || !signedOk || signedFor?.versionId !== activeId) {
+        setMessage({
+          type: 'negative',
+          text:
+            signedCopies.length > 0
+              ? 'The waiver wording was updated or the signed form is for a different event. Download the form again, sign it, and upload it.'
+              : 'Download the waiver form, sign it, and upload the signed copy before you submit.',
+        });
+        return;
+      }
     }
     // A proof of payment only applies to entry types that take payment
     const popToUpload = paymentRequired ? popFile : null;
@@ -467,6 +615,8 @@ export default function EnterEventPage() {
         pay_reference: payReference,
         msa_license_url: msaLicenseUrl,
         pop_url_driver: popUrl,
+        waiver_version_id: docsRequired ? waiver?.id ?? null : null,
+        signed_copies: docsRequired ? signedCopies : [],
         subclass_id: classSubclasses.length > 0 ? Number(subclassId) : null,
       })
       .select()
@@ -959,6 +1109,77 @@ export default function EnterEventPage() {
             )}
 
             {docsRequired && (
+              <div className="mb-6">
+                <div className="mb-2 text-sm font-semibold">Waiver and indemnity</div>
+                {!waiver && (
+                  <p className="text-sm mb-3" style={{ color: 'var(--fiori-negative)' }}>
+                    The waiver wording could not be loaded. Please refresh the page.
+                  </p>
+                )}
+                {waiver?.notice.trim() && (
+                  <p className="text-sm font-semibold rounded-sm border-2 p-3 mb-3" style={{ borderColor: 'var(--fiori-text)' }}>
+                    {waiver.notice}
+                  </p>
+                )}
+                <div
+                  className="text-xs rounded-sm border p-3 mb-3 grid gap-2"
+                  style={{ borderColor: 'var(--fiori-border)', maxHeight: 200, overflowY: 'auto', background: '#fff' }}
+                  tabIndex={0}
+                >
+                  {(waiver?.paragraphs ?? []).map((t, i) => (
+                    <p key={i}>{t}</p>
+                  ))}
+                </div>
+                <p className="text-xs text-[var(--fiori-text-subtle)] mb-3">
+                  Download the waiver form for this event, print it and sign it by hand (a parent or guardian signs if the driver is under
+                  18). Then scan or photograph every page and upload it here. A new signed form is needed for each entry.
+                </p>
+                <button className="fiori-btn fiori-btn-ghost mb-3" onClick={downloadWaiverForm} disabled={downloadingForm || !waiver}>
+                  {downloadingForm ? 'Making the form…' : 'Download waiver form (PDF)'}
+                </button>
+                {signedStale && (
+                  <p className="text-sm mb-2" style={{ color: 'var(--fiori-negative)' }}>
+                    The signed form you uploaded is for a different event or older wording. Download the form again, sign it and upload it.
+                  </p>
+                )}
+                {signedCopies.length > 0 && (
+                  <ul className="text-sm mb-2 grid gap-1">
+                    {signedCopies.map((c) => (
+                      <li key={c.path} className="flex items-center gap-3">
+                        <span>{c.name}</span>
+                        <button className="text-xs underline" onClick={() => removeSigned(c.path)} disabled={uploadingSigned}>
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {signedOk && (
+                  <p className="text-sm mb-2" style={{ color: 'var(--fiori-positive)' }}>
+                    Your signed waiver form is uploaded.
+                  </p>
+                )}
+                <label className="fiori-btn fiori-btn-ghost inline-flex items-center cursor-pointer">
+                  {uploadingSigned ? 'Uploading…' : signedOk ? 'Add pages' : 'Upload signed copy *'}
+                  <input
+                    type="file"
+                    multiple
+                    accept="application/pdf,image/*"
+                    className="hidden"
+                    disabled={uploadingSigned || !waiver}
+                    onChange={(e) => {
+                      void uploadSigned(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
+                  PDF or photos, up to {MAX_SIGNED_FILES} files of 4 MB each.
+                </p>
+              </div>
+            )}
+
+            {docsRequired && (
               <>
                 <div
                   className="mb-4 px-4 py-3 text-sm rounded-sm border"
@@ -980,7 +1201,7 @@ export default function EnterEventPage() {
               <button className="fiori-btn fiori-btn-ghost" onClick={() => setStep(2)} disabled={submitting}>
                 ← Back
               </button>
-              <button className="fiori-btn fiori-btn-emphasized" onClick={handleSubmit} disabled={submitting}>
+              <button className="fiori-btn fiori-btn-emphasized" onClick={handleSubmit} disabled={submitting || uploadingSigned || (docsRequired && !signedOk)}>
                 {submitting ? 'Submitting…' : 'Submit Entry'}
               </button>
             </div>

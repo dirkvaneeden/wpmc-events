@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
-import { MembershipEarlyBird, MembershipPrice } from '@/lib/types';
+import { MembershipEarlyBird, MembershipPrice, SignedCopy, WaiverVersion } from '@/lib/types';
 import { currentEarlyBird, discountedPrice, earlyBirdAmount, formatDay, formatPct, formatRand } from '@/lib/membershipPricing';
 import FileField from '@/components/FileField';
 import {
@@ -13,20 +13,19 @@ import {
   FREE_ENTRY_NOTE,
   MAX_MEMBERS,
   MAX_POP_BYTES,
+  MAX_SIGNED_FILES,
   MemberRowPayload,
-  MINOR_WAIVER_TEXT,
   PARTNER_NOTE,
   PARTNER_RELATIONSHIP,
   POPIA_POINTS,
   SECTIONS,
-  WAIVER_PARAGRAPHS,
-  WAIVER_TITLE,
+  signersKey,
 } from '@/lib/membershipForm';
 
 type Msg = { type: 'positive' | 'negative'; text: string } | null;
 type MemberRow = MemberRowPayload & { uid: string };
 
-type FormState = Omit<ApplicationPayload, 'members' | 'website'> & { members: MemberRow[] };
+type FormState = Omit<ApplicationPayload, 'members' | 'website' | 'waiver_version_id'> & { members: MemberRow[] };
 
 const emptyForm: FormState = {
   application_type: 'new',
@@ -56,6 +55,7 @@ const emptyForm: FormState = {
   emergency_phone: '',
   is_minor: false,
   guardian_name: '',
+  waiver_form_key: '',
 };
 
 let uidCounter = 0;
@@ -85,6 +85,11 @@ export default function MembershipApplyPage() {
   const [hasServerPop, setHasServerPop] = useState(false);
   const [website, setWebsite] = useState(''); // honeypot
   const [draftToken, setDraftToken] = useState<string | null>(null);
+  const [waiver, setWaiver] = useState<WaiverVersion | null>(null);
+  const [signedCopies, setSignedCopies] = useState<SignedCopy[]>([]);
+  const [signedVersionId, setSignedVersionId] = useState<string | null>(null);
+  const [uploadingSigned, setUploadingSigned] = useState(false);
+  const [downloadingForm, setDownloadingForm] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -119,6 +124,13 @@ export default function MembershipApplyPage() {
       let draftYear: number | null = null;
       let draftPayload: Partial<ApplicationPayload> | null = null;
       let draftHasPop = false;
+      try {
+        const wr = await fetch('/api/membership/waiver');
+        const wj = await wr.json();
+        if (wr.ok && wj.waiver) setWaiver(wj.waiver as WaiverVersion);
+      } catch {
+        /* the wording panel shows a message if this fails */
+      }
       if (token) {
         try {
           const res = await fetch(`/api/membership/draft?token=${encodeURIComponent(token)}`);
@@ -126,6 +138,8 @@ export default function MembershipApplyPage() {
           if (res.ok && json.payload) {
             draftPayload = json.payload as Partial<ApplicationPayload>;
             draftHasPop = !!json.hasPop;
+            setSignedCopies(Array.isArray(json.signedCopies) ? json.signedCopies : []);
+            setSignedVersionId(json.waiverVersionId ?? null);
             draftYear = typeof json.year === 'number' ? json.year : null;
             setDraftToken(token);
           } else {
@@ -275,6 +289,10 @@ export default function MembershipApplyPage() {
   // ----- Validation, save and submit -----
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim());
 
+  const currentKey = signersKey(f);
+  const signedOk =
+    !!waiver && signedCopies.length > 0 && signedVersionId === waiver.id && f.waiver_form_key === currentKey;
+
   function validate(): string | null {
     if (!f.surname.trim()) return 'Enter your surname.';
     if (!f.first_name.trim()) return 'Enter your name.';
@@ -302,6 +320,14 @@ export default function MembershipApplyPage() {
     if (f.is_minor && !f.guardian_name.trim()) return 'Enter the parent or guardian name.';
     if (!f.waiver_accepted) return 'Accept the waiver and indemnity to continue.';
     if (!f.waiver_name.trim()) return 'Type your full name to sign the waiver.';
+    if (!waiver) return 'The waiver wording could not be loaded. Please refresh the page.';
+    if (signedCopies.length > 0 && signedVersionId !== waiver.id) {
+      return 'The waiver wording was updated. Download the new waiver form, sign it, and upload it again.';
+    }
+    if (signedCopies.length === 0) return 'Download the waiver form, sign it, and upload the signed copy.';
+    if (f.waiver_form_key !== currentKey) {
+      return 'The people on your application changed after the signed form was uploaded. Download the waiver form again, have everyone sign it, and upload the new copy.';
+    }
     if (!pop && !hasServerPop) return 'Attach your proof of payment to submit. You can save and come back later.';
     if (pop && pop.size > MAX_POP_BYTES) return 'The proof of payment must be smaller than 4 MB.';
     return null;
@@ -315,8 +341,133 @@ export default function MembershipApplyPage() {
         void uid;
         return rest;
       }),
+      waiver_version_id: waiver?.id ?? null,
       website,
     };
+  }
+
+  // ----- Signed waiver form -----
+  function signerList() {
+    const mainName = `${f.first_name} ${f.surname}`.trim();
+    return [
+      { name: mainName, id_no: f.id_number, label: 'Main member', minor: f.is_minor, guardian_name: f.is_minor ? f.guardian_name : '' },
+      ...f.members.map((m) => {
+        const row = byKey.get(m.relationship);
+        const isPartner = m.relationship === PARTNER_RELATIONSHIP;
+        return {
+          name: m.name,
+          id_no: m.id_no,
+          label: isPartner ? 'Partner' : row?.label ?? 'Member',
+          minor: !isPartner && !!row?.is_minor,
+          guardian_name: mainName,
+        };
+      }),
+    ];
+  }
+
+  async function downloadWaiverForm() {
+    if (!f.first_name.trim() || !f.surname.trim()) {
+      setMessage({ type: 'negative', text: 'Enter your name and surname first, so they are printed on the form.' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setDownloadingForm(true);
+    setMessage(null);
+    try {
+      const res = await fetch('/api/membership/waiver-form', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waiver_version_id: waiver?.id ?? null, year, signers: signerList() }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setMessage({ type: 'negative', text: j.error ?? 'The waiver form could not be made.' });
+      } else {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `WPMC-waiver-${f.surname.trim().replace(/[^A-Za-z0-9]+/g, '-') || 'form'}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+    }
+    setDownloadingForm(false);
+  }
+
+  async function uploadSigned(files: FileList | null) {
+    if (!files || files.length === 0 || !waiver) return;
+    if (!emailOk) {
+      setMessage({ type: 'negative', text: 'Enter a valid email address first. Your application is saved when you upload, and we send the link there.' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const list = Array.from(files);
+    const already = signedVersionId === waiver.id ? signedCopies.length : 0;
+    if (already + list.length > MAX_SIGNED_FILES) {
+      setMessage({ type: 'negative', text: `You can upload up to ${MAX_SIGNED_FILES} files.` });
+      return;
+    }
+    for (const file of list) {
+      if (file.size > MAX_POP_BYTES) {
+        setMessage({ type: 'negative', text: `${file.name} is larger than 4 MB. Scan at a lower resolution or send each page as its own file.` });
+        return;
+      }
+    }
+    setUploadingSigned(true);
+    setMessage(null);
+    try {
+      // 1. Save the application (also records who is on it right now), so the upload has somewhere to live
+      const key = signersKey(f);
+      const sfd = new FormData();
+      sfd.append('payload', JSON.stringify({ ...buildPayload(), waiver_form_key: key }));
+      if (draftToken) sfd.append('token', draftToken);
+      const sres = await fetch('/api/membership/draft', { method: 'POST', body: sfd });
+      const sjson = await sres.json();
+      if (!sres.ok) throw new Error(sjson.error ?? 'Your application could not be saved.');
+      const token = sjson.token as string;
+      setDraftToken(token);
+      window.history.replaceState(null, '', `/membership/apply?draft=${token}`);
+
+      // 2. Upload each file in its own request
+      for (const file of list) {
+        const ufd = new FormData();
+        ufd.append('token', token);
+        ufd.append('waiver_version_id', waiver.id);
+        ufd.append('file', file);
+        const ures = await fetch('/api/membership/signed-copy', { method: 'POST', body: ufd });
+        const ujson = await ures.json();
+        if (!ures.ok) throw new Error(ujson.error ?? 'The file could not be uploaded.');
+        setSignedCopies(ujson.signedCopies as SignedCopy[]);
+        setSignedVersionId(ujson.waiverVersionId as string);
+      }
+      upd('waiver_form_key', key);
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    setUploadingSigned(false);
+  }
+
+  async function removeSigned(path: string) {
+    if (!draftToken) return;
+    setUploadingSigned(true);
+    try {
+      const fd = new FormData();
+      fd.append('token', draftToken);
+      fd.append('remove', path);
+      const res = await fetch('/api/membership/signed-copy', { method: 'POST', body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? 'The file could not be removed.');
+      setSignedCopies(json.signedCopies as SignedCopy[]);
+    } catch (err) {
+      setMessage({ type: 'negative', text: err instanceof Error ? err.message : 'Unknown error.' });
+    }
+    setUploadingSigned(false);
   }
 
   async function handleSave() {
@@ -804,13 +955,23 @@ export default function MembershipApplyPage() {
         </div>
 
         <div className="fiori-panel rounded-sm p-6 mb-6">
-          <h2 className="text-sm font-semibold mb-3">{WAIVER_TITLE}</h2>
+          <h2 className="text-sm font-semibold mb-3">{waiver?.title ?? 'Waiver and indemnity'}</h2>
+          {!waiver && (
+            <p className="text-sm mb-4" style={{ color: 'var(--fiori-negative)' }}>
+              The waiver wording could not be loaded. Please refresh the page.
+            </p>
+          )}
+          {waiver?.notice.trim() && (
+            <p className="text-sm font-semibold rounded-sm border-2 p-3 mb-3" style={{ borderColor: 'var(--fiori-text)' }}>
+              {waiver.notice}
+            </p>
+          )}
           <div
             className="text-xs rounded-sm border p-3 mb-4 grid gap-2"
             style={{ borderColor: 'var(--fiori-border)', maxHeight: 220, overflowY: 'auto', background: '#fff' }}
             tabIndex={0}
           >
-            {WAIVER_PARAGRAPHS.map((t, i) => (
+            {(waiver?.paragraphs ?? []).map((t, i) => (
               <p key={i}>{t}</p>
             ))}
           </div>
@@ -826,7 +987,7 @@ export default function MembershipApplyPage() {
           </label>
           {f.is_minor && (
             <div className="mb-4">
-              <p className="text-xs text-[var(--fiori-text-subtle)] mb-2">{MINOR_WAIVER_TEXT}</p>
+              <p className="text-xs text-[var(--fiori-text-subtle)] mb-2">{waiver?.minor_text}</p>
               {field('Parent, guardian or curator full name', f.guardian_name, (v) => upd('guardian_name', v), { required: true })}
             </div>
           )}
@@ -842,6 +1003,68 @@ export default function MembershipApplyPage() {
           <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
             The date and time you submit this form are recorded as your signature date.
           </p>
+
+          <div className="mt-6 pt-4 border-t" style={{ borderColor: 'var(--fiori-border)' }}>
+            <h3 className="text-sm font-semibold mb-1">Signed waiver form *</h3>
+            <p className="text-xs text-[var(--fiori-text-subtle)] mb-3">
+              Download the waiver form, print it, and have every person listed on it sign by hand (a parent or guardian signs for anyone
+              under 18). Then scan or photograph every page and upload it here. If you change who is on the application, download the form
+              again.
+            </p>
+            <button className="fiori-btn fiori-btn-ghost mb-4" onClick={downloadWaiverForm} disabled={downloadingForm || !waiver}>
+              {downloadingForm ? 'Making the form…' : 'Download waiver form (PDF)'}
+            </button>
+
+            {waiver && signedCopies.length > 0 && signedVersionId !== waiver.id && (
+              <p className="text-sm mb-3" style={{ color: 'var(--fiori-negative)' }}>
+                The waiver wording was updated after you uploaded your signed copy. Download the new form, sign it, and upload it again.
+              </p>
+            )}
+            {signedCopies.length > 0 && (
+              <ul className="text-sm mb-3 grid gap-1">
+                {signedCopies.map((c) => (
+                  <li key={c.path} className="flex items-center gap-3">
+                    <span>{c.name}</span>
+                    <button className="text-xs underline" onClick={() => removeSigned(c.path)} disabled={uploadingSigned}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {signedOk && (
+              <p className="text-sm mb-3" style={{ color: 'var(--fiori-positive)' }}>
+                Your signed waiver form is uploaded.
+              </p>
+            )}
+            {signedCopies.length > 0 && signedVersionId === waiver?.id && f.waiver_form_key !== currentKey && (
+              <p className="text-sm mb-3" style={{ color: 'var(--fiori-negative)' }}>
+                The people on your application changed after you uploaded. Download the form again, have everyone sign it, and upload the new copy.
+              </p>
+            )}
+            <label className="fiori-btn fiori-btn-ghost inline-flex items-center cursor-pointer">
+              {uploadingSigned ? 'Uploading…' : signedCopies.length > 0 ? 'Add or replace pages' : 'Upload signed copy'}
+              <input
+                type="file"
+                multiple
+                accept="application/pdf,image/*"
+                className="hidden"
+                disabled={uploadingSigned || !waiver}
+                onChange={(e) => {
+                  void uploadSigned(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
+              PDF or photos, up to {MAX_SIGNED_FILES} files of 4 MB each. Uploading saves your application and emails you a link to it.
+            </p>
+            {!signedOk && (
+              <p className="text-xs mt-2" style={{ color: 'var(--fiori-negative)' }}>
+                A signed waiver form is required to submit.
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="fiori-panel rounded-sm p-6 mb-6">
@@ -887,7 +1110,7 @@ export default function MembershipApplyPage() {
           <button
             className="fiori-btn fiori-btn-emphasized"
             onClick={handleSubmit}
-            disabled={busy || (!pop && !hasServerPop)}
+            disabled={busy || uploadingSigned || (!pop && !hasServerPop) || !signedOk}
           >
             {submitting ? 'Submitting…' : 'Submit application'}
           </button>

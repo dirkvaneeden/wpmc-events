@@ -46,6 +46,10 @@ export interface ApplicationRow {
   emergency_name: string | null;
   emergency_phone: string | null;
   guardian_name: string | null;
+  waiver_version_id: string | null;
+  signed_copies: { path: string; name: string; uploaded_at: string }[] | null;
+  signed_copy_checked_at: string | null;
+  signed_copy_checked_by: string | null;
   pop_url: string | null;
   payment_confirmed_at: string | null;
   payment_confirmed_by: string | null;

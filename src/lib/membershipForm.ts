@@ -68,6 +68,7 @@ export const MINOR_WAIVER_TEXT =
 export const PARTNER_RELATIONSHIP = 'partner';
 
 export const MAX_MEMBERS = 12;
+export const MAX_SIGNED_FILES = 5; // scans or photos of the signed waiver form
 export const DRAFT_DAYS = 30;
 
 export interface MemberRowPayload {
@@ -109,5 +110,29 @@ export interface ApplicationPayload {
   emergency_phone: string;
   is_minor: boolean;
   guardian_name: string;
+  waiver_version_id: string | null; // the wording version shown and downloaded
+  waiver_form_key: string; // which signers the downloaded form was made for (see signersKey)
   website: string; // honeypot, must stay empty
+}
+
+// A short fingerprint of everyone who has to sign, so the form can tell when the household changed
+// after the waiver form was downloaded.
+export function signersKey(p: {
+  first_name: string;
+  surname: string;
+  id_number: string;
+  members: { relationship: string; name: string; id_no: string }[];
+}): string {
+  const text = [
+    `${p.first_name.trim()}|${p.surname.trim()}|${p.id_number.trim()}`,
+    ...p.members.map((m) => `${m.relationship}|${m.name.trim()}|${m.id_no.trim()}`),
+  ]
+    .join('\n')
+    .toLowerCase();
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
 }

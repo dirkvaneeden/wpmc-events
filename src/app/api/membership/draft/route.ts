@@ -183,7 +183,7 @@ export async function GET(req: NextRequest) {
 
   const { data: draft } = await db
     .from('membership_applications')
-    .select('status, year, draft_payload, pop_url, draft_expires_at')
+    .select('status, year, draft_payload, pop_url, draft_expires_at, waiver_version_id, signed_copies')
     .eq('resume_token', token)
     .maybeSingle();
 
@@ -196,5 +196,11 @@ export async function GET(req: NextRequest) {
   const openNow = await getOpenYear(db);
   if (draft.year !== openNow) return fail(closedPeriodMessage(draft.year, openNow), 410);
 
-  return NextResponse.json({ payload: draft.draft_payload, hasPop: !!draft.pop_url, year: draft.year });
+  return NextResponse.json({
+    payload: draft.draft_payload,
+    hasPop: !!draft.pop_url,
+    year: draft.year,
+    signedCopies: draft.signed_copies ?? [],
+    waiverVersionId: draft.waiver_version_id ?? null,
+  });
 }
