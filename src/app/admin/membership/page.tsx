@@ -2,10 +2,12 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { MembershipEarlyBird, MembershipPrice, MembershipPriceHistory, MembershipYear } from '@/lib/types';
+import { MembershipEarlyBird, MembershipPrice, MembershipPriceHistory, MembershipReviewDate, MembershipYear } from '@/lib/types';
 import {
   RoundingMode,
-  REVIEW_MONTHS,
+  MONTH_NAMES,
+  formatReviewDates,
+  nextReviewAfter,
   roundingLabels,
   reducedPrice,
   reviewDueDate,
@@ -85,6 +87,8 @@ export default function AdminMembershipPricesPage() {
   const [year, setYear] = useState<number | null>(null);
   const [prices, setPrices] = useState<MembershipPrice[]>([]);
   const [earlyBirds, setEarlyBirds] = useState<MembershipEarlyBird[]>([]);
+  const [reviewDates, setReviewDates] = useState<MembershipReviewDate[]>([]);
+  const [rdDraft, setRdDraft] = useState<{ id: number | null; month: number; day: string }[] | null>(null);
   const [catForm, setCatForm] = useState<CatForm | null>(null);
   const [ebForm, setEbForm] = useState<EbForm | null>(null);
   const [history, setHistory] = useState<MembershipPriceHistory[]>([]);
@@ -114,6 +118,7 @@ export default function AdminMembershipPricesPage() {
 
   useEffect(() => {
     loadYears();
+    loadReviewDates();
   }, []);
 
   useEffect(() => {
@@ -167,6 +172,63 @@ export default function AdminMembershipPricesPage() {
     setPrices((data ?? []) as MembershipPrice[]);
   }
 
+  async function loadReviewDates() {
+    const { data, error } = await supabase.from('membership_review_dates').select('*').order('month').order('day');
+    if (error) {
+      setMessage({ type: 'negative', text: `Couldn't load the review dates: ${error.message}. Has the review dates migration been run?` });
+      return;
+    }
+    setReviewDates((data ?? []) as MembershipReviewDate[]);
+  }
+
+  async function saveReviewDates() {
+    if (!rdDraft) return;
+    const rows = rdDraft.map((r) => ({ id: r.id, month: r.month, day: Number(r.day) }));
+    for (const r of rows) {
+      const lastDay = new Date(Date.UTC(2024, r.month, 0)).getUTCDate();
+      if (!Number.isInteger(r.day) || r.day < 1 || r.day > lastDay) {
+        setMessage({ type: 'negative', text: `${MONTH_NAMES[r.month - 1]} has no day ${r.day || '(blank)'}.` });
+        return;
+      }
+    }
+    if (rows.length === 0) {
+      setMessage({ type: 'negative', text: 'Keep at least one review date.' });
+      return;
+    }
+    if (new Set(rows.map((r) => `${r.month}-${r.day}`)).size !== rows.length) {
+      setMessage({ type: 'negative', text: 'The same date is listed twice.' });
+      return;
+    }
+    setBusy(true);
+    const keep = rows.filter((r) => r.id !== null).map((r) => r.id as number);
+    for (const old of reviewDates) {
+      if (!keep.includes(old.id)) {
+        const { error } = await supabase.from('membership_review_dates').delete().eq('id', old.id);
+        if (error) {
+          setBusy(false);
+          setMessage({ type: 'negative', text: `Couldn't remove a date: ${error.message}` });
+          return;
+        }
+      }
+    }
+    for (const r of rows) {
+      const { error } =
+        r.id === null
+          ? await supabase.from('membership_review_dates').insert({ month: r.month, day: r.day })
+          : await supabase.from('membership_review_dates').update({ month: r.month, day: r.day }).eq('id', r.id);
+      if (error) {
+        setBusy(false);
+        setMessage({ type: 'negative', text: `Couldn't save the dates: ${error.message}` });
+        await loadReviewDates();
+        return;
+      }
+    }
+    setBusy(false);
+    setRdDraft(null);
+    setMessage({ type: 'positive', text: 'Review dates saved.' });
+    loadReviewDates();
+  }
+
   async function loadEarlyBirds(y: number) {
     const { data, error } = await supabase
       .from('membership_early_bird')
@@ -204,7 +266,11 @@ export default function AdminMembershipPricesPage() {
   const pctNumber = Number(pct);
   const pctValid = pct.trim() !== '' && !Number.isNaN(pctNumber) && pctNumber > 0 && pctNumber < 100;
 
-  const duePrices = useMemo(() => prices.filter((p) => p.active && isReviewDue(p.price_updated_at)), [prices]);
+  const duePrices = useMemo(() => prices.filter((p) => p.active && isReviewDue(p.price_updated_at, reviewDates)), [prices, reviewDates]);
+  const nextReviewText = useMemo(() => {
+    const n = nextReviewAfter(new Date(), reviewDates);
+    return n ? formatDate(n.toISOString()) : 'the next review date';
+  }, [reviewDates]);
 
   // ----- Manual price edit -----
   function startEdit(p: MembershipPrice) {
@@ -429,7 +495,7 @@ export default function AdminMembershipPricesPage() {
     }
     setMessage({
       type: 'positive',
-      text: `Reduction rejected for ${p.label}. It will be proposed again in ${REVIEW_MONTHS} months.`,
+      text: `Reduction rejected for ${p.label}. It will be proposed again on the next review date (${nextReviewText}).`,
     });
     refresh();
   }
@@ -472,7 +538,7 @@ export default function AdminMembershipPricesPage() {
     setBusy(false);
     setMessage({
       type: 'positive',
-      text: `${duePrices.length} reductions rejected. They will be proposed again in ${REVIEW_MONTHS} months.`,
+      text: `${duePrices.length} reductions rejected. They will be proposed again on the next review date (${nextReviewText}).`,
     });
     refresh();
   }
@@ -583,7 +649,7 @@ export default function AdminMembershipPricesPage() {
     return prices
       .filter((p) => p.kind === kind)
       .map((p) => {
-        const due = p.active && isReviewDue(p.price_updated_at);
+        const due = p.active && isReviewDue(p.price_updated_at, reviewDates);
         const editing = editingId === p.id;
         return (
           <tr key={p.id}>
@@ -629,7 +695,7 @@ export default function AdminMembershipPricesPage() {
               {due ? (
                 <span style={{ color: 'var(--fiori-negative)' }}>Due now</span>
               ) : (
-                formatDate(reviewDueDate(p.price_updated_at).toISOString())
+                formatDate(reviewDueDate(p.price_updated_at, reviewDates).toISOString())
               )}
             </td>
             <td>
@@ -733,7 +799,7 @@ export default function AdminMembershipPricesPage() {
       <div className="text-xs text-[var(--fiori-text-subtle)] mb-1">Admin / Membership</div>
       <h1 className="text-2xl font-semibold mb-1">Membership Prices</h1>
       <p className="text-sm text-[var(--fiori-text-subtle)] mb-6">
-        These prices feed the online membership application. Prices are reviewed every {REVIEW_MONTHS} months, and any
+        These prices feed the online membership application. Prices are reviewed on {formatReviewDates(reviewDates)} each year, and any
         price can be changed at any time.
       </p>
 
@@ -840,10 +906,10 @@ export default function AdminMembershipPricesPage() {
           style={{ borderColor: '#e9730c', background: '#fef7f1' }}
         >
           <div className="font-semibold mb-1">
-            {duePrices.length} {duePrices.length === 1 ? 'price is' : 'prices are'} {REVIEW_MONTHS} months old or older
+            {duePrices.length} {duePrices.length === 1 ? 'price is' : 'prices are'} due for review
           </div>
           <p className="text-sm mb-3">
-            A reduction is proposed. Accept applies it, reject keeps the price and asks again in {REVIEW_MONTHS} months.
+            A reduction is proposed. Accept applies it, reject keeps the price and asks again on the next review date ({nextReviewText}).
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <div>
@@ -1026,6 +1092,72 @@ export default function AdminMembershipPricesPage() {
           ))}
         </tbody>
       </table>
+
+      <div className="fiori-panel rounded-sm p-6 mt-8">
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <h2 className="text-sm font-semibold">Price review dates</h2>
+          {!rdDraft && (
+            <button
+              className="fiori-btn fiori-btn-ghost"
+              disabled={busy}
+              onClick={() => setRdDraft(reviewDates.map((r) => ({ id: r.id, month: r.month, day: String(r.day) })))}
+            >
+              Change dates
+            </button>
+          )}
+        </div>
+        <p className="text-xs text-[var(--fiori-text-subtle)] mb-4">
+          Prices come up for review on these dates. They repeat every year and stay as they are until you change them. A price is due once
+          a review date has passed since it was last changed or reviewed.
+        </p>
+        {!rdDraft ? (
+          <p className="text-sm">{reviewDates.length ? formatReviewDates(reviewDates) : 'No dates set. Prices are reviewed 3 months after their last change.'}</p>
+        ) : (
+          <div>
+            <div className="grid gap-2 mb-4">
+              {rdDraft.map((r, i) => (
+                <div key={i} className="flex items-center gap-3">
+                  <input
+                    className="fiori-input"
+                    style={{ width: 80 }}
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={r.day}
+                    onChange={(e) => setRdDraft(rdDraft.map((x, j) => (j === i ? { ...x, day: e.target.value } : x)))}
+                  />
+                  <select
+                    className="fiori-input"
+                    style={{ width: 180 }}
+                    value={r.month}
+                    onChange={(e) => setRdDraft(rdDraft.map((x, j) => (j === i ? { ...x, month: Number(e.target.value) } : x)))}
+                  >
+                    {MONTH_NAMES.map((m, k) => (
+                      <option key={m} value={k + 1}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="text-xs underline" style={{ color: 'var(--fiori-negative)' }} onClick={() => setRdDraft(rdDraft.filter((_, j) => j !== i))}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="fiori-btn fiori-btn-ghost" onClick={() => setRdDraft([...rdDraft, { id: null, month: 1, day: '1' }])}>
+                + Add date
+              </button>
+              <button className="fiori-btn fiori-btn-emphasized" disabled={busy} onClick={saveReviewDates}>
+                {busy ? 'Saving…' : 'Save dates'}
+              </button>
+              <button className="fiori-btn fiori-btn-ghost" disabled={busy} onClick={() => setRdDraft(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="fiori-panel rounded-sm p-6 mt-8">
         <div className="flex items-center justify-between gap-3 mb-2">

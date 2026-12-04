@@ -23,15 +23,60 @@ export function increasedPrice(price: number, pct: number, mode: RoundingMode): 
   return roundPrice(price * (1 + pct / 100), mode);
 }
 
-// The date a price is next due for review (last change + 3 months).
-export function reviewDueDate(priceUpdatedAt: string): Date {
-  const d = new Date(priceUpdatedAt);
+// ----- Price reviews happen on fixed dates (day and month), the same every year -----
+export type ReviewDate = { month: number; day: number };
+
+const SA_OFFSET_MS = 2 * 60 * 60 * 1000; // South African time is UTC+2 all year
+
+// Midnight (South African time) at the start of that day, in the given year.
+function reviewMoment(year: number, month: number, day: number): Date {
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1, Math.min(day, lastDay)) - SA_OFFSET_MS);
+}
+
+// The first review date that falls after the given moment.
+export function nextReviewAfter(after: Date, dates: ReviewDate[]): Date | null {
+  let best: Date | null = null;
+  const startYear = after.getUTCFullYear() - 1;
+  for (let y = startYear; y <= startYear + 3; y++) {
+    for (const d of dates) {
+      const m = reviewMoment(y, d.month, d.day);
+      if (m.getTime() > after.getTime() && (!best || m.getTime() < best.getTime())) best = m;
+    }
+  }
+  return best;
+}
+
+// The date a price is next due for review: the first review date after its last change or review.
+// With no review dates set up, it falls back to 3 months after the last change.
+export function reviewDueDate(priceUpdatedAt: string, dates: ReviewDate[]): Date {
+  const updated = new Date(priceUpdatedAt);
+  const next = nextReviewAfter(updated, dates);
+  if (next) return next;
+  const d = new Date(updated);
   d.setMonth(d.getMonth() + REVIEW_MONTHS);
   return d;
 }
 
-export function isReviewDue(priceUpdatedAt: string, now: Date = new Date()): boolean {
-  return reviewDueDate(priceUpdatedAt).getTime() <= now.getTime();
+export function isReviewDue(priceUpdatedAt: string, dates: ReviewDate[], now: Date = new Date()): boolean {
+  return reviewDueDate(priceUpdatedAt, dates).getTime() <= now.getTime();
+}
+
+export const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+export function formatReviewDay(d: ReviewDate): string {
+  return `${d.day} ${MONTH_NAMES[d.month - 1]}`;
+}
+
+// "1 April, 1 July and 1 October"
+export function formatReviewDates(dates: ReviewDate[]): string {
+  const list = [...dates].sort((a, b) => a.month - b.month || a.day - b.day).map(formatReviewDay);
+  if (list.length === 0) return `every ${REVIEW_MONTHS} months`;
+  if (list.length === 1) return list[0];
+  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
 }
 
 export function formatRand(value: number): string {

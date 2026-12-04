@@ -217,3 +217,9 @@ export type MembershipApplication = {
   approved_at: string | null;
   created_at: string;
 };
+
+export type MembershipReviewDate = {
+  id: number;
+  month: number; // 1-12
+  day: number; // 1-31
+};
