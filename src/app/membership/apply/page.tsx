@@ -17,6 +17,8 @@ import {
   MINOR_WAIVER_TEXT,
   PARTNER_NOTE,
   PARTNER_RELATIONSHIP,
+  RENEWAL_CHECK_FROM_YEAR,
+  nameCheck,
   POPIA_POINTS,
   SECTIONS,
   WAIVER_PARAGRAPHS,
@@ -84,6 +86,7 @@ export default function MembershipApplyPage() {
   const [pop, setPop] = useState<File | null>(null);
   const [hasServerPop, setHasServerPop] = useState(false);
   const [website, setWebsite] = useState(''); // honeypot
+  const [nameConfirmedFor, setNameConfirmedFor] = useState(''); // names the person has confirmed as correct
   const [draftToken, setDraftToken] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
@@ -273,11 +276,17 @@ export default function MembershipApplyPage() {
   }
 
   // ----- Validation, save and submit -----
+  const nameKey = `${f.first_name.trim().toLowerCase()}|${f.surname.trim().toLowerCase()}`;
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim());
 
   function validate(): string | null {
-    if (!f.surname.trim()) return 'Enter your surname.';
     if (!f.first_name.trim()) return 'Enter your name.';
+    if (!f.surname.trim()) return 'Enter your surname.';
+    const nameProblem = nameCheck(f.first_name, f.surname).block;
+    if (nameProblem) return nameProblem;
+    if (nameCheck(f.first_name, f.surname).warn && nameConfirmedFor !== nameKey) {
+      return 'Please check your name and surname, and tick the box to confirm they are correct.';
+    }
     if (!f.id_number.trim()) return 'Enter your ID number.';
     if (!emailOk) return 'Enter a valid email address.';
     if (!f.mobile.trim()) return 'Enter your mobile number.';
@@ -468,14 +477,20 @@ export default function MembershipApplyPage() {
     label: string,
     value: string,
     set: (v: string) => void,
-    opts?: { required?: boolean; type?: string }
+    opts?: { required?: boolean; type?: string; placeholder?: string }
   ) => (
     <div>
       <label className="fiori-label">
         {label}
         {opts?.required && ' *'}
       </label>
-      <input className="fiori-input" type={opts?.type ?? 'text'} value={value} onChange={(e) => set(e.target.value)} />
+      <input
+        className="fiori-input"
+        type={opts?.type ?? 'text'}
+        placeholder={opts?.placeholder}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+      />
     </div>
   );
 
@@ -527,7 +542,9 @@ export default function MembershipApplyPage() {
           </div>
           {f.application_type === 'renew' && (
             <p className="text-xs text-[var(--fiori-text-subtle)] mt-2">
-              Use the same email address you used before. The club checks your membership against it.
+              {(year ?? 0) >= RENEWAL_CHECK_FROM_YEAR
+                ? 'Use the same email address you used before. The club checks your membership against it.'
+                : 'Choose Renewal if you have been a member of the club before.'}
             </p>
           )}
         </div>
@@ -535,8 +552,39 @@ export default function MembershipApplyPage() {
         <div className="fiori-panel rounded-sm p-6 mb-6">
           <h2 className="text-sm font-semibold mb-4">Main member information</h2>
           <div className="grid grid-cols-2 gap-4">
-            {field('Surname', f.surname, (v) => upd('surname', v), { required: true })}
-            {field('Name', f.first_name, (v) => upd('first_name', v), { required: true })}
+            {field('Name (first names only)', f.first_name, (v) => upd('first_name', v), { required: true, placeholder: 'e.g. Jan' })}
+            {field('Surname (family name only)', f.surname, (v) => upd('surname', v), { required: true, placeholder: 'e.g. van der Merwe' })}
+            {f.first_name.trim() && f.surname.trim() && (
+              <div className="col-span-2 text-xs" style={{ color: nameCheck(f.first_name, f.surname).block ? 'var(--fiori-negative)' : 'var(--fiori-text-subtle)' }}>
+                Your name will appear as: <strong>{`${f.first_name.trim()} ${f.surname.trim()}`}</strong>
+              </div>
+            )}
+            {(() => {
+              const chk = nameCheck(f.first_name, f.surname);
+              if (chk.block) {
+                return (
+                  <div className="col-span-2 text-sm rounded-sm p-3" style={{ background: 'var(--fiori-negative-bg, #fff0f0)', color: 'var(--fiori-negative)' }}>
+                    {chk.block}
+                  </div>
+                );
+              }
+              if (chk.warn) {
+                return (
+                  <div className="col-span-2 text-sm rounded-sm p-3" style={{ background: '#fff8e1', border: '1px solid #e9b949' }}>
+                    <p className="mb-2">{chk.warn}</p>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={nameConfirmedFor === nameKey}
+                        onChange={(e) => setNameConfirmedFor(e.target.checked ? nameKey : '')}
+                      />
+                      Yes, my name and surname are correct
+                    </label>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             {field('ID number', f.id_number, (v) => upd('id_number', v), { required: true })}
             {field('Email', f.email, (v) => upd('email', v), { required: true, type: 'email' })}
             {field('Mobile no.', f.mobile, (v) => upd('mobile', v), { required: true })}
@@ -711,7 +759,7 @@ export default function MembershipApplyPage() {
                     </div>
                     <div>
                       <label className="fiori-label">Name and surname *</label>
-                      <input className="fiori-input" value={m.name} onChange={(e) => updateMember(m.uid, { name: e.target.value })} />
+                      <input className="fiori-input" placeholder="e.g. Sarie van der Merwe" value={m.name} onChange={(e) => updateMember(m.uid, { name: e.target.value })} />
                     </div>
                     <div>
                       <label className="fiori-label">ID no. *</label>
@@ -769,11 +817,11 @@ export default function MembershipApplyPage() {
 
         <div className="fiori-panel rounded-sm p-6 mb-6">
           <h2 className="text-sm font-semibold mb-4">Sections you are interested in</h2>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {SECTIONS.map((s) => (
-              <label key={s} className="flex items-center gap-2 text-sm cursor-pointer">
-                <input type="checkbox" checked={f.sections.includes(s)} onChange={() => toggleSection(s)} />
-                {s}
+              <label key={s} className="flex items-start gap-2 text-sm cursor-pointer min-w-0">
+                <input type="checkbox" className="mt-0.5 shrink-0" checked={f.sections.includes(s)} onChange={() => toggleSection(s)} />
+                <span className="min-w-0 break-words">{s}</span>
               </label>
             ))}
           </div>

@@ -21,6 +21,55 @@ export const SECTIONS = [
   'BMWCCT Series',
 ] as const;
 
+// Renewals are only checked against the member records from this year on (no members were migrated into
+// the system before 2027, so earlier renewals cannot be matched).
+export const RENEWAL_CHECK_FROM_YEAR = 2028;
+
+const nameWords = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[.,]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+function containsRun(hay: string[], needle: string[]): boolean {
+  if (needle.length === 0 || needle.length > hay.length) return false;
+  for (let i = 0; i + needle.length <= hay.length; i++) {
+    if (needle.every((w, j) => hay[i + j] === w)) return true;
+  }
+  return false;
+}
+
+// Catches the common mistake of typing the full name in both boxes.
+// block: clearly wrong, must be fixed. warn: unusual, the person is asked to confirm.
+export function nameCheck(first: string, surname: string): { block: string | null; warn: string | null } {
+  const a = nameWords(first);
+  const b = nameWords(surname);
+  if (a.length === 0 || b.length === 0) return { block: null, warn: null };
+  if (a.length > b.length && containsRun(a, b)) {
+    return {
+      block: 'The "Name" box already contains your surname. Type only your first name(s) in "Name", and your surname in "Surname".',
+      warn: null,
+    };
+  }
+  if (b.length > a.length && containsRun(b, a)) {
+    return {
+      block: 'The "Surname" box already contains your name. Type only your family name in "Surname".',
+      warn: null,
+    };
+  }
+  if (a.join(' ') === b.join(' ')) {
+    return { block: null, warn: `Your name and surname are exactly the same ("${first.trim()}"). Is that correct?` };
+  }
+  if (a.length >= 3) {
+    return {
+      block: null,
+      warn: `Your "Name" box has ${a.length} words ("${first.trim()}"). It is meant for your first name(s) only. Is that correct?`,
+    };
+  }
+  return { block: null, warn: null };
+}
+
 export const BANK_DETAILS = {
   bank: 'Nedbank',
   branchName: 'Southern Peninsula',

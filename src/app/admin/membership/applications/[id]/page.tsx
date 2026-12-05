@@ -241,6 +241,9 @@ export default function AdminMembershipApplicationPage() {
           {`${app.first_name} ${app.surname}`.trim() || app.email}
         </h1>
         <div className="flex items-center gap-4">
+          <Link href={`/admin/membership/applications/${app.id}/edit`} className="fiori-btn fiori-btn-ghost">
+            Edit details
+          </Link>
           <button
             className="fiori-btn fiori-btn-ghost"
             onClick={() =>
@@ -405,7 +408,7 @@ export default function AdminMembershipApplicationPage() {
             {app.lounge_price !== null && ` (${formatRand(Number(app.lounge_price))})`}
           </Info>
           <Info label="Renewal email match">
-            {app.application_type === 'renew' ? (app.renew_matched ? 'Found among approved members' : 'Not found') : 'Not applicable'}
+            {app.application_type === 'renew' ? (app.renew_matched ? 'Found among approved members' : app.year < 2028 ? 'Not checked (members were not migrated)' : 'Not found') : 'Not applicable'}
           </Info>
         </div>
 

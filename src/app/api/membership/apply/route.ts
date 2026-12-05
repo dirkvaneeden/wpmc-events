@@ -6,6 +6,8 @@ import {
   MAX_MEMBERS,
   PARTNER_RELATIONSHIP,
   SECTIONS,
+  RENEWAL_CHECK_FROM_YEAR,
+  nameCheck,
 } from '@/lib/membershipForm';
 import { currentEarlyBird, earlyBirdAmount, formatRand } from '@/lib/membershipPricing';
 import {
@@ -83,6 +85,8 @@ export async function POST(req: NextRequest) {
     for (const [key, label] of required) {
       if (!String((p as unknown as Record<string, unknown>)[key] ?? '').trim()) return fail(`${label} is required.`);
     }
+    const names = nameCheck(String(p.first_name ?? ''), String(p.surname ?? ''));
+    if (names.block) return fail(names.block);
     if (!emailRe.test(email)) return fail('Enter a valid email address.');
     if (p.application_type !== 'new' && p.application_type !== 'renew') return fail('Choose New or Renewal.');
     if (!p.waiver_accepted || !String(p.waiver_name ?? '').trim()) {
@@ -238,12 +242,16 @@ export async function POST(req: NextRequest) {
 
     let flagged = false;
     let flagReason: string | null = null;
-    if (p.application_type === 'renew' && !matched) {
+    if (p.application_type === 'renew' && !matched && year >= RENEWAL_CHECK_FROM_YEAR) {
       flagged = true;
       flagReason = 'Renewal, but this email is not among approved members. Check the member records.';
     } else if (p.application_type === 'new' && matched) {
       flagged = true;
       flagReason = `Marked as new, but this email already belongs to member ${existing![0].member_no}.`;
+    }
+    if (names.warn) {
+      flagged = true;
+      flagReason = flagReason ? `${flagReason} Also check the name: ${names.warn}` : `Check the name: ${names.warn}`;
     }
 
     // ----- Save -----
