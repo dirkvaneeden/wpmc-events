@@ -145,6 +145,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorised.' }, { status: 401 });
   }
 
+  // The entry digest email is switched off. Set DIGEST_ENABLED=true to turn it back on.
+  if (process.env.DIGEST_ENABLED !== 'true') {
+    return NextResponse.json({ sent: false, reason: 'The entry digest is switched off.' });
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!supabaseUrl || !serviceKey) {

@@ -384,23 +384,6 @@ export async function POST(req: NextRequest) {
           </div>
         </div>`;
 
-      const clubTo = (process.env.MEMBERSHIP_TO ?? process.env.DIGEST_TO ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      const clubHtml = `
-        <div style="font-family: Arial, sans-serif; max-width: 600px;">
-          <p><strong>New membership application ${esc(reference)}</strong></p>
-          <p>${esc(fullName)} (${esc(email)}) applied for ${esc(labelParts.join(', '))}${
-            lounge ? ` plus ${esc(lounge.label)}` : ''
-          }${members.length ? `, with ${members.length} partner or junior member${members.length > 1 ? 's' : ''}` : ''}. Total ${esc(
-            formatRand(total)
-          )}. Proof of payment attached.</p>
-          ${flagged ? `<p style="color:#bb0000;"><strong>Flagged:</strong> ${esc(flagReason)}</p>` : ''}
-          <p style="color:#6a6d70;font-size:13px;">Review it in the admin area under Membership Applications.</p>
-        </div>`;
-
       try {
         await resend.emails.send({
           from,
@@ -410,18 +393,6 @@ export async function POST(req: NextRequest) {
         });
       } catch (e) {
         console.error('Applicant email failed', e);
-      }
-      if (clubTo.length > 0) {
-        try {
-          await resend.emails.send({
-            from,
-            to: clubTo,
-            subject: `New membership application ${reference}${flagged ? ' (flagged)' : ''}`,
-            html: clubHtml,
-          });
-        } catch (e) {
-          console.error('Club email failed', e);
-        }
       }
     }
 
